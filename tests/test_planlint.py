@@ -270,6 +270,69 @@ def t_single_per_item_clause_no_fire():
           f"{[(f.code, f.detail) for f in fs]}")
 
 
+def t_per_item_has_one_entry_phrasing_errors():
+    # Field shape, issue #76: Maya's 2026-11-23 docs-index plan
+    # carries three per-item clauses in the "has one entry for
+    # <file>" phrasing (verb "has", filename unquoted). The rule
+    # counted none of them, so the plan passed lint with only an
+    # attested_compile warning.
+    task = ("Create docs-index.md with one entry per document in this "
+            "workspace: the exact filename and a one-line description "
+            "of what the document is about. Do not change the source "
+            "documents.")
+    steps = _steps(task, [
+        ("I list the files in the workspace",
+         "the output lists api-notes.md, deploy.md, and setup.md"),
+        ("I read api-notes.md, deploy.md, and setup.md and write "
+         "docs-index.md with one entry per document",
+         '"docs-index.md" has one entry for api-notes.md and one-line '
+         'description of what the document is about\n'
+         '"docs-index.md" has one entry for deploy.md and one-line '
+         'description of what the document is about\n'
+         '"docs-index.md" has one entry for setup.md and one-line '
+         'description of what the document is about'),
+    ])
+    fs = planlint.lint_plan(task, steps)
+    hits = _per_item_hits(fs)
+    check("has-one-entry phrasing fires once", len(hits) == 1,
+          f"{[(f.code, f.detail) for f in fs]}")
+    check("has-one-entry phrasing is a retryable error",
+          hits[0].level == "error", hits[0].level)
+    check("has-one-entry phrasing is on step 2", hits[0].step_id == 2,
+          str(hits[0].step_id))
+    check("has-one-entry feedback names the indexes replacement",
+          '"docs-index.md" indexes the files from step 1'
+          in hits[0].detail, hits[0].detail)
+
+
+def t_per_item_has_one_entry_quoted_filename_errors():
+    # Same phrasing with the filename quoted: still one entry per
+    # file, still no machine check, so it counts the same way.
+    steps = _steps(_PER_ITEM_TASK, [
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I read each file from step 1 and write audit-index.md",
+         '"audit-index.md" has one entry for "a.txt"\n'
+         '"audit-index.md" has one entry for "b.txt"'),
+    ])
+    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
+    hits = _per_item_hits(fs)
+    check("quoted has-one-entry phrasing fires once", len(hits) == 1,
+          f"{[(f.code, f.detail) for f in fs]}")
+
+
+def t_single_has_one_entry_clause_no_fire():
+    # The count threshold applies to this phrasing too: one clause
+    # stays below it, exactly as with the contains phrasing.
+    steps = _steps(_PER_ITEM_TASK, [
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I write audit-index.md",
+         '"audit-index.md" has one entry for a.txt'),
+    ])
+    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
+    check("one has-one-entry clause: rule silent",
+          _per_item_hits(fs) == [], f"{[(f.code, f.detail) for f in fs]}")
+
+
 def t_per_item_no_listing_step_no_fire():
     steps = _steps(_PER_ITEM_TASK, [
         ("I read the files I need", "the output shows the values"),
@@ -306,6 +369,9 @@ if __name__ == "__main__":
                t_per_item_clauses_error_with_living_replacements,
                t_per_item_suppressed_by_completeness_clause,
                t_single_per_item_clause_no_fire,
+               t_per_item_has_one_entry_phrasing_errors,
+               t_per_item_has_one_entry_quoted_filename_errors,
+               t_single_has_one_entry_clause_no_fire,
                t_per_item_no_listing_step_no_fire,
                t_gherkin_still_validates_first]:
         fn()

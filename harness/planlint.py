@@ -31,7 +31,10 @@ Checks:
                      and no indexes or accounts_for clause for that
                      target (field, issue #5: Priya's
                      `"audit-index.md" contains an entry for "<file>"`
-                     times six). Completeness expressed that way
+                     times six; field, issue #76: the same shape in
+                     the planner's `"docs-index.md" has one entry
+                     for <file>"` phrasing, verb "has", filename
+                     unquoted). Completeness expressed that way
                      matches no verifier and rests entirely on trust.
                      The feedback names the one-clause forms and when
                      each applies: accounts_for for filenames alone,
@@ -109,6 +112,20 @@ _CHECKY = re.compile(
 _PER_ITEM_CONTAINS = re.compile(
     r"""^\s*(?:the\s+file\s+)?["'`]([^"'`]+)["'`]\s+(?:should\s+)?"""
     r"""contains?\b.*["'`]([^"'`]+)["'`]""",
+    re.IGNORECASE,
+)
+# The same per-item shape in the planner's "has one entry for <file>"
+# phrasing (field, issue #76: Maya's docs-index plan): the verb is
+# "has" instead of "contains" and the filename is unquoted, so the
+# contains pattern above counts none of the clauses. The filename
+# after "for" may be quoted or a bare path token; the aggregate
+# "has one entry for each <noun> from step N" form never matches
+# here because "each" carries no dot or slash, and verify.py parses
+# it as an indexes clause in any case.
+_PER_ITEM_HAS_ENTRY = re.compile(
+    r"""^\s*(?:the\s+file\s+)?["'`]([^"'`]+)["'`]\s+"""
+    r"""has\s+(?:one|an)\s+entry\s+for\s+"""
+    r"""(?:["'`]([^"'`]+)["'`]|([\w-]+(?:[./][\w.-]+)+))""",
     re.IGNORECASE,
 )
 # A step whose When lists files (the source set a later deliverable is
@@ -260,6 +277,22 @@ def _move_destinations(text: str) -> set[str]:
 # If the task uses one and no step does, the spec likely died in
 # decomposition (intent_drift). Stems, matched case-insensitively.
 _SPEC_STEMS = ("descri", "summar", "caption", "one-line", "one-sentence")
+
+
+def _per_item_target(clause: str) -> str | None:
+    """The deliverable target of a per-item containment clause, if any.
+
+    Two phrasings count: the issue #5 "contains an entry for" form
+    and the issue #76 "has one entry for" form, whose filename may
+    be unquoted. A clause in neither phrasing is not a per-item
+    clause, whatever else it says."""
+    contains_match = _PER_ITEM_CONTAINS.match(clause)
+    if contains_match:
+        return contains_match.group(1).strip()
+    has_entry_match = _PER_ITEM_HAS_ENTRY.match(clause)
+    if has_entry_match:
+        return has_entry_match.group(1).strip()
+    return None
 
 
 def _per_item_finding(step_id: int, listing_id: int,
@@ -626,11 +659,10 @@ def lint_plan(task: str, steps: list,
         for clause in thens:
             parsed = _verify.parse_then(clause)
             if parsed is None:
-                per_item_match = _PER_ITEM_CONTAINS.match(clause)
-                if per_item_match:
-                    target = per_item_match.group(1).strip()
-                    per_item_counts[target] = \
-                        per_item_counts.get(target, 0) + 1
+                per_item_target = _per_item_target(clause)
+                if per_item_target:
+                    per_item_counts[per_item_target] = \
+                        per_item_counts.get(per_item_target, 0) + 1
                 if _CHECKY.search(clause):
                     findings.append(LintFinding(
                         s.id, "warn", "unparseable_check",

@@ -351,8 +351,18 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     for s in steps:
         when = s.instruction or ""
         if gathered and _PRODUCE_VERB.search(when):
-            deliverables = {p for p in _mentions(s.done_when or "")
+            # The warning must name the deliverable the step writes,
+            # not any file its Then clauses happen to mention. The
+            # Then clauses' subjects are the files the step's checks
+            # guard (issue #77: a Then enumerating the source files
+            # it describes let the alphabetically-first source file
+            # win over the deliverable); only when no Then names a
+            # subject do the raw mentions stand in.
+            deliverables = {p for p in _then_targets(s)
                             if p not in checked}
+            if not deliverables:
+                deliverables = {p for p in _mentions(s.done_when or "")
+                                if p not in checked}
             if not deliverables:
                 deliverables = {p for p in _mentions(when)
                                 if p not in checked}

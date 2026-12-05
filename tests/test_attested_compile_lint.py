@@ -91,6 +91,31 @@ PRIYA_PLAN = """Feature: Create file audit index
     Then "audit-index.md" indexes the files from step 1
 """
 
+# Issue #77: Daniel Okafor, daily user test 2026-11-25, board-pack
+# contents scenario, on main 683870b. The compile step's Then names
+# the deliverable first and then enumerates the six source files it
+# describes, so the warning must name the deliverable, not the
+# alphabetically-first source file.
+DANIEL_TASK = ("List what is in this board pack based only on the "
+               "filenames, with what each document appears to be for. "
+               "Do not read the contents of the files. Write the list "
+               "to pack-contents.md.")
+
+DANIEL_PLAN = """Feature: Board Pack Inventory
+  Scenario: Step 1 - List all board pack files
+    Intent: know exactly which documents must be included in the inventory
+    When I list the files in the current directory
+    Then the output lists appendix-a-financials.pdf, appendix-b-rosters.pdf, board-agenda-may.pdf, budget-summary-2026.xlsx, chair-briefing.docx, and minutes-april.pdf
+  Scenario: Step 2 - Compile the contents list
+    Intent: list what is in this board pack based only on the filenames, with what each document appears to be for, without reading contents
+    When I read the files listed in step 1 and write pack-contents.md with a description for each file based on its name
+    Then "pack-contents.md" lists descriptions for appendix-a-financials.pdf, appendix-b-rosters.pdf, board-agenda-may.pdf, budget-summary-2026.xlsx, chair-briefing.docx, and minutes-april.pdf
+  Scenario: Step 3 - Verify the final list
+    Intent: ensure the final deliverable contains the required list of documents and their descriptions
+    When I read "pack-contents.md"
+    Then "pack-contents.md" contains entries for all six files listed in step 1
+"""
+
 
 def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name
@@ -142,6 +167,18 @@ def t_machine_checked_compile_does_not_warn():
           ws == [], str([(f.step_id, f.detail) for f in ws]))
 
 
+def t_daniel_plan_names_the_deliverable_not_a_source():
+    ws = warnings_for(DANIEL_TASK, DANIEL_PLAN)
+    check("daniel compile step warns once", len(ws) == 1
+          and ws[0].step_id == 2,
+          str([(f.step_id, f.code) for f in ws]))
+    check("the warning names the deliverable pack-contents.md",
+          "pack-contents.md" in ws[0].detail, ws[0].detail)
+    check("the warning does not name a must-not-change source file",
+          "appendix-a-financials.pdf" not in ws[0].detail,
+          ws[0].detail)
+
+
 def t_no_earlier_reads_no_warning():
     single = """Feature: Write a note
   Scenario: Step 1 - Write the note
@@ -167,6 +204,7 @@ def t_no_earlier_reads_no_warning():
 def main():
     t_marcus_plan_warns_on_the_compile_step()
     t_tomas_plan_warns_on_the_compile_step()
+    t_daniel_plan_names_the_deliverable_not_a_source()
     t_machine_checked_compile_does_not_warn()
     t_no_earlier_reads_no_warning()
     print("\nAll attested-compile warning tests passed.")

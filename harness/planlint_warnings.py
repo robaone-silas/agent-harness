@@ -183,7 +183,7 @@ def _maybe_unverified_deliverable_finding(
     step,
     gathered_sources: bool,
     checked_targets: set[str],
-    per_item_fired: set,
+    per_item_fired: set[tuple[int, str]],
 ) -> LintFinding | None:
     when = step.instruction or ""
     if not (gathered_sources and _PRODUCE_VERB.search(when)):
@@ -202,7 +202,7 @@ def _maybe_unverified_deliverable_finding(
 
 def _unverified_deliverable_warnings(
     steps: list,
-    per_item_fired: set,
+    per_item_fired: set[tuple[int, str]],
 ) -> list[LintFinding]:
     """The unverifiable-deliverable blocking error (verifiable plans).
 

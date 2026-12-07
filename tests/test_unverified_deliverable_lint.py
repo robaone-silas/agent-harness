@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Tests for the unverified-deliverable blocking error (verifiable plans).
+
+Field evidence, daily persona runs and the v0.8.9 evaluation, Dec 2026:
+the model can write verifiable plans and sometimes does (Maya and Priya
+both passed genuinely verified in the Dec 7 re-run evaluation), but the
+same scenarios flip day to day. Maya's docs-index plan carries a
+verifiable completeness check on some days and only attested prose on
+others: a single aggregate count clause, "has three entries, one for
+each file from step 1", which matches no verifier and rests entirely
+on trust. The daily runner's review refuses such plans, but the
+production harness has no equivalent gate: a plan that parses is
+accepted on the second attempt even with ERROR findings, and the
+attested_compile finding is only a WARN.
+
+The gate, Slice 1 of the verifiable-plans plan: a planlint ERROR,
+unverified_deliverable, when a step produces a deliverable file from
+what earlier steps gathered and every Then clause guarding it is on
+trust. The error triggers the one planner retry with feedback naming
+the clause form to use, and a plan that still carries it on attempt 2
+is rejected instead of accepted.
+
+Run: python3 tests/test_unverified_deliverable_lint.py
+"""
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from harness import gherkin, planlint, planner
+from harness.config import Config
+
+MAYA_TASK = ("Make a docs index: for each of api-notes.md, deploy.md, "
+             "and setup.md, an entry with the exact filename and a "
+             "one-line description of what the document is about. "
+             "Write it to docs-index.md.")
+
+# Exact Nov 2 Maya step 2 Then: one aggregate count clause, no parsed
+# verifier, below the per-item threshold of 2 clauses (issue #76 shape
+# is two or more per-item clauses; this is one clause).
+MAYA_PLAN = """Feature: Docs index
+  Scenario: Step 1 - List the documents
+    Intent: know exactly which documents must be included in the index
+    When I list the files in the workspace
+    Then the output lists api-notes.md, deploy.md, and setup.md
+  Scenario: Step 2 - Write the docs index
+    Intent: write docs-index.md with one entry per document
+    When I write docs-index.md with one entry for each file from step 1
+    Then "docs-index.md" has one entry for api-notes.md and one entry for deploy.md and one entry for setup.md, where each entry contains the exact filename and a one-line description of what the document is about
+"""
+
+PRIYA_TASK = ("Create an audit index of the files, listing every file "
+              "with its exact filename and one-line description. "
+              "Write it to audit-index.md.")
+
+# Priya's single attested count clause, recorded since Oct 30: the plan
+# carries only an attested count clause and is rejected by the daily
+# runner's review.
+PRIYA_ATTESTED_PLAN = """Feature: Create file audit index
+  Scenario: Step 1 - List all files
+    Intent: know exactly which files must be included in the audit index
+    When I list the files in the workspace
+    Then the output lists all files in the workspace
+  Scenario: Step 2 - Create the audit index
+    Intent: create audit-index.md listing every file with its exact filename and one-line description
+    When I read each file listed in step 1 and write audit-index.md with each filename and a one-line description
+    Then "audit-index.md" has three entries, one for each file from step 1
+"""
+
+# The same Priya plan with a genuine indexes clause: machine-checked,
+# so the gate stays silent.
+PRIYA_CHECKED_PLAN = PRIYA_ATTESTED_PLAN.replace(
+    'Then "audit-index.md" has three entries, one for each file from step 1',
+    'Then "audit-index.md" indexes the files from step 1')
+
+# Two per-item clauses against one target: the per-item ERROR fires,
+# and the new error must not double-report the same flaw.
+PER_ITEM_PLAN = """Feature: Docs index
+  Scenario: Step 1 - List the documents
+    Intent: know exactly which documents must be included in the index
+    When I list the files in the workspace
+    Then the output lists api-notes.md and deploy.md
+  Scenario: Step 2 - Write the docs index
+    Intent: write docs-index.md with one entry per document
+    When I write docs-index.md with one entry for each file from step 1
+    Then "docs-index.md" has one entry for api-notes.md
+    Then "docs-index.md" has one entry for deploy.md
+"""
+
+COMPILE_TASK = "Compile the contents of alpha.txt and beta.txt into compiled-list.txt."
+
+COMPILE_PLAN = """Feature: Compile a list
+  Scenario: Step 1 - Read the sources
+    When I read "alpha.txt" and "beta.txt"
+    Then the output shows the contents of alpha.txt and beta.txt
+  Scenario: Step 2 - Compile the list
+    When I compile the contents and write the list to compiled-list.txt
+    Then "compiled-list.txt" contains the compiled list
+"""
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name
+          + (f" -- {detail}" if detail and not cond else ""))
+    if not cond:
+        raise AssertionError(name)
+
+
+def parse(text):
+    parsed_plan, parse_error = gherkin.parse_feature(text)
+    assert parsed_plan is not None, parse_error
+    return planner.to_plan_steps(parsed_plan)
+
+
+def findings_for(task, plan_text, code):
+    findings = planlint.lint_plan(task, parse(plan_text))
+    return [finding for finding in findings if finding.code == code]
+
+
+def t_maya_single_clause_plan_is_an_error():
+    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
+    check("maya single-clause plan fires once", len(errors) == 1,
+          str([(finding.step_id, finding.detail) for finding in errors]))
+    check("the error is on the compile step", errors[0].step_id == 2,
+          str(errors[0].step_id))
+    check("the error is error level, it blocks",
+          errors[0].level == "error", errors[0].level)
+    check("the error names the deliverable",
+          "docs-index.md" in errors[0].detail, errors[0].detail)
+    check("the feedback names the accounts_for form",
+          "accounts for" in errors[0].detail, errors[0].detail)
+    check("the feedback names the indexes form",
+          "indexes" in errors[0].detail, errors[0].detail)
+
+
+def t_priya_single_count_clause_plan_is_an_error():
+    errors = findings_for(PRIYA_TASK, PRIYA_ATTESTED_PLAN,
+                          "unverified_deliverable")
+    check("priya single-clause plan fires once", len(errors) == 1
+          and errors[0].step_id == 2,
+          str([(finding.step_id, finding.code) for finding in errors]))
+    check("the error names audit-index.md",
+          "audit-index.md" in errors[0].detail, errors[0].detail)
+
+
+def t_compile_step_with_all_attested_thens_is_an_error():
+    errors = findings_for(COMPILE_TASK, COMPILE_PLAN,
+                          "unverified_deliverable")
+    check("compile step fires once", len(errors) == 1
+          and errors[0].step_id == 2,
+          str([(finding.step_id, finding.code) for finding in errors]))
+    check("the error names compiled-list.txt",
+          "compiled-list.txt" in errors[0].detail, errors[0].detail)
+
+
+def t_machine_checked_compile_does_not_fire():
+    errors = findings_for(PRIYA_TASK, PRIYA_CHECKED_PLAN,
+                          "unverified_deliverable")
+    check("indexes-guarded compile does not fire", errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+    checked_plan = COMPILE_PLAN.replace(
+        'Then "compiled-list.txt" contains the compiled list',
+        'Then "compiled-list.txt" contains "alpha.txt"')
+    errors = findings_for(COMPILE_TASK, checked_plan,
+                          "unverified_deliverable")
+    check("a content-bearing clause on the deliverable silences it",
+          errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+
+
+def t_prose_only_step_with_no_gathered_sources_does_not_fire():
+    single_step_plan = """Feature: Write a note
+  Scenario: Step 1 - Write the note
+    When I write the note to note.txt
+    Then "note.txt" contains the note
+"""
+    errors = findings_for("Write a note in a file.", single_step_plan,
+                          "unverified_deliverable")
+    check("a lone write step does not fire", errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+    no_reads_plan = """Feature: Two writes
+  Scenario: Step 1 - Write the draft
+    When I write the draft to draft.txt
+    Then "draft.txt" exists
+  Scenario: Step 2 - Write the final
+    When I compile the final version and write it to final.txt
+    Then "final.txt" contains the final version
+"""
+    errors = findings_for("Write the final version in a file.",
+                          no_reads_plan, "unverified_deliverable")
+    check("no earlier read steps, no error", errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+
+
+def t_per_item_plan_fires_only_the_per_item_error():
+    errors = findings_for(MAYA_TASK, PER_ITEM_PLAN,
+                          "unverified_deliverable")
+    check("per-item plan does not fire the new error", errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+    per_item = findings_for(MAYA_TASK, PER_ITEM_PLAN,
+                            "per_item_instead_of_indexes")
+    check("per-item plan still fires the per-item error",
+          len(per_item) == 1 and per_item[0].step_id == 2,
+          str([(finding.step_id, finding.code) for finding in per_item]))
+
+
+def _scripted(responses):
+    seen_messages = []
+
+    def fake(messages, tool_defs):
+        seen_messages.append(list(messages))
+        return responses[len(seen_messages) - 1]
+    return fake, seen_messages
+
+
+def t_request_plan_rejects_the_flawed_plan_on_attempt_two():
+    workspace = tempfile.mkdtemp(prefix="unverified-deliverable-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": MAYA_PLAN},
+            {"role": "assistant", "content": MAYA_PLAN},
+        ])
+        text, error = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+        check("the flawed plan is rejected", text is None and error,
+              str(text))
+        check("the rejection names the step", "Step 2" in error, error)
+        check("the rejection names the deliverable",
+              "docs-index.md" in error, error)
+        check("the rejection names verifiability",
+              "machine-checkable" in error or "on trust" in error, error)
+        check("the model was asked twice", len(seen_messages) == 2,
+              str(len(seen_messages)))
+        retry_feedback = seen_messages[1][-1]["content"]
+        check("the retry feedback names the clause form",
+              "accounts for" in retry_feedback
+              or "indexes" in retry_feedback, retry_feedback[:400])
+    finally:
+        shutil.rmtree(workspace)
+
+
+def t_request_plan_accepts_the_corrected_plan():
+    workspace = tempfile.mkdtemp(prefix="unverified-deliverable-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": MAYA_PLAN},
+            {"role": "assistant", "content": PRIYA_CHECKED_PLAN.replace(
+                "audit-index.md", "docs-index.md").replace(
+                "audit index", "docs index")},
+        ])
+        text, steps = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+        check("the corrected plan is accepted",
+              text is not None and isinstance(steps, list), str(steps))
+        check("the retry happened", len(seen_messages) == 2,
+              str(len(seen_messages)))
+    finally:
+        shutil.rmtree(workspace)
+
+
+def main():
+    t_maya_single_clause_plan_is_an_error()
+    t_priya_single_count_clause_plan_is_an_error()
+    t_compile_step_with_all_attested_thens_is_an_error()
+    t_machine_checked_compile_does_not_fire()
+    t_prose_only_step_with_no_gathered_sources_does_not_fire()
+    t_per_item_plan_fires_only_the_per_item_error()
+    t_request_plan_rejects_the_flawed_plan_on_attempt_two()
+    t_request_plan_accepts_the_corrected_plan()
+    print("\nAll unverified-deliverable gate tests passed.")
+
+
+if __name__ == "__main__":
+    main()

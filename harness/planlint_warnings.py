@@ -162,6 +162,69 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     return findings
 
 
+def _unverified_deliverable_finding(step_id: int, target: str) -> LintFinding:
+    detail = (
+        f'Step {step_id}: this step produces "{target}" from what '
+        f"earlier steps gathered, but every Then clause guarding it "
+        f"is on trust, so no machine check verifies what the "
+        f'deliverable keeps. Give the step a checkable clause: '
+        f'"{target}" accounts for the files from the earlier steps '
+        f"if the step works from the filenames alone; "
+        f'"{target}" indexes the files from the earlier steps if the '
+        f"entries are generic filename and description entries; a "
+        f"contains_exactly clause when the task names an exact value "
+        f"the deliverable must keep; or a preserves clause when "
+        f"fields must carry over from named source files."
+    )
+    return LintFinding(step_id, "error", "unverified_deliverable", detail)
+
+
+def _maybe_unverified_deliverable_finding(
+    step,
+    gathered_sources: bool,
+    checked_targets: set[str],
+    per_item_fired: set,
+) -> LintFinding | None:
+    when = step.instruction or ""
+    if not (gathered_sources and _PRODUCE_VERB.search(when)):
+        return None
+    clauses = _then_clauses(step)
+    if not clauses or not all(_verify.parse_then(clause) is None for clause in clauses):
+        return None
+    deliverables = _attested_deliverables(step, checked_targets)
+    if not deliverables:
+        return None
+    target = sorted(deliverables)[0]
+    if (step.id, target) in per_item_fired:
+        return None
+    return _unverified_deliverable_finding(step.id, target)
+
+
+def _unverified_deliverable_warnings(
+    steps: list,
+    per_item_fired: set,
+) -> list[LintFinding]:
+    """The unverifiable-deliverable blocking error (verifiable plans).
+
+    Same shape as the attested-compile warning, promoted to ERROR:
+    a step that produces a deliverable from what earlier steps
+    gathered, with every Then clause on trust. The per-item error
+    already names the flaw when it fires for the same step and
+    target, so those pairs are suppressed here and one flaw gets
+    one finding."""
+    checked_targets = _content_checked_targets(steps)
+    findings: list[LintFinding] = []
+    gathered_sources = False
+    for step in steps:
+        finding = _maybe_unverified_deliverable_finding(
+            step, gathered_sources, checked_targets, per_item_fired)
+        if finding is not None:
+            findings.append(finding)
+        if _gathers_sources(step):
+            gathered_sources = True
+    return findings
+
+
 def _duplicate_deliverable_finding(step_id: int, target: str, first_step: int) -> LintFinding:
     detail = (
         f'Step {step_id}: this step produces "{target}", '

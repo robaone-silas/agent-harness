@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import loop, planner
+from harness import gherkin, loop, planner
 from harness.config import Config
 
 STAGE2_MARK = "have not changed anything"
@@ -116,8 +116,6 @@ class Actor:
         self._phase = 0
 
     def __call__(self, messages, tool_defs):
-        if tool_defs is None and "Break the task" in messages[0]["content"]:
-            return {"role": "assistant", "content": self.plan_text}
         if tool_defs is None:
             return {"role": "assistant", "content": "DONE: ok."}
         text = "\n".join(m.get("content") or "" for m in messages)
@@ -160,12 +158,20 @@ class Actor:
 
 
 def run_plan(plan_text, first_write, after_push=None):
+    # These tests measure step execution, not plan proposal, so they
+    # drive the approved plan directly: the plan-time gate now rejects
+    # PLAN_ATTESTED at proposal (an unverified deliverable), which is
+    # the gate doing its job, not the grounding gate under test.
     d = tempfile.mkdtemp(prefix="gate-verify-")
     Path(d, "alpha.txt").write_text("alpha body")
     cfg = Config(workspace=d, max_steps=12, step_max_steps=8,
                  max_consecutive_errors=3)
     actor = Actor(plan_text, first_write, after_push)
-    r = planner.run_planned("summarize the files", cfg, chat_fn=actor)
+    plan, parse_error = gherkin.parse_feature(plan_text)
+    assert plan is not None, parse_error
+    r = planner.execute_plan("summarize the files",
+                             planner.to_plan_steps(plan), cfg,
+                             chat_fn=actor)
     return r, actor, d
 
 

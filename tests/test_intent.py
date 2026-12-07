@@ -129,8 +129,6 @@ def t_step_prompt_surfaces_intent():
         prompts = []
 
         def fake(messages, tool_defs):
-            if tool_defs is None and "Break the task" in messages[0]["content"]:
-                return {"role": "assistant", "content": PLAN_INTENT}
             if tool_defs is None:
                 return {"role": "assistant", "content": "DONE: ok."}
             task_msg = messages[1]["content"] if len(messages) > 1 else ""
@@ -160,7 +158,16 @@ def t_step_prompt_surfaces_intent():
                 return {"role": "assistant", "content": "DONE: done."}
             return {"role": "assistant", "content": "DONE: done."}
 
-        r = planner.run_planned("make the guide", cfg, chat_fn=fake)
+        # This test measures the step prompt, not plan proposal, so it
+        # drives the approved plan directly: the plan-time gate now
+        # rejects PLAN_INTENT at proposal (its guide rests on a retired
+        # covers clause, an unverified deliverable), which is the gate
+        # doing its job, not the prompt under test.
+        plan, parse_error = gherkin.parse_feature(PLAN_INTENT)
+        assert plan is not None, parse_error
+        r = planner.execute_plan("make the guide",
+                                 planner.to_plan_steps(plan), cfg,
+                                 chat_fn=fake)
         check("run completes on trust (guide rests on a retired covers clause)",
               r.status == "done_on_trust", r.status)
         check("run names the trust-only deliverable",

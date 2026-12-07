@@ -63,6 +63,29 @@ Checks:
                      and indexes cannot express per-record
                      field preservation). The warning makes the trust
                      visible at approval; it never blocks.
+  plan_narrowing     (WARN): a step compiles a deliverable where the
+                     task or step Intent promises details for each/every
+                     item (field, issue #37: Tomas's oldest appliance
+                     answer dropped the fridge 2018 and washer 2021
+                     years because the deliverable step narrowed its
+                     contract to the oldest appliance alone). The warning
+                     makes the dropped scope visible at approval.
+  duplicate_deliverable (WARN): a step produces a deliverable file an
+                     earlier step already produced, so the plan carries
+                     two producing steps for one file (field, issue
+                     #49: Marcus's parts-order plan split compile and
+                     write across two steps targeting
+                     parts-order-list.txt, and nothing at plan time
+                     flagged it. On 2026-10-10 the redundant final
+                     write step looped reading the nested step record
+                     to error_limit and failed a run whose deliverable
+                     was correct; on 2026-10-19 the copy step
+                     overwrote the correct list with the step record's
+                     own text and the run still reported done). A
+                     second step that genuinely extends the same file
+                     is legitimate, so the warning is advisory only:
+                     it makes the redundancy visible at approval, it
+                     never blocks.
 """
 from __future__ import annotations
 
@@ -157,6 +180,19 @@ _READ_VERB = re.compile(r"\bread\w*\b", re.IGNORECASE)
 # rest entirely on trust.
 _CONTENT_CHECKS = {"contains", "contains_exactly", "has_lines",
                    "indexes", "accounts_for"}
+_EXHAUSTIVE_SCOPE = re.compile(
+    r"\b(?:for\s+each|each|every|all)\s+([a-z_-]+)",
+    re.IGNORECASE,
+)
+_EXTREMUM_WORDS = re.compile(
+    r"\b(?:oldest|newest|latest|earliest|highest|lowest|minimum|maximum|"
+    r"cheapest|most|least|best|worst|first|last|single|only|corresponding)\b",
+    re.IGNORECASE,
+)
+_RETAINS_SCOPE = re.compile(
+    r"\b(?:each|every|all|preserves|indexes|accounts_for|accounts)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -342,6 +378,64 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     return findings
 
 
+def _then_targets(step) -> set[str]:
+    """Deliverable files a step's Then clauses name.
+
+    Same subject rule the main lint loop applies: a parsed clause's
+    target, or a prose clause's leading quoted subject, except a file
+    the clause wants gone (absence) or left as it was (preservation).
+    """
+    targets: set[str] = set()
+    for clause in (step.done_when or "").split("\n"):
+        clause = clause.strip()
+        if not clause:
+            continue
+        subject = _verify.then_subject_file(clause)
+        if subject and not _verify.absence_intent(clause) \
+                and not _verify.preservation_intent(clause):
+            targets.add(subject)
+    return targets
+
+
+def _duplicate_deliverable_warnings(steps: list) -> list[LintFinding]:
+    """The duplicate-deliverable warning (issue #49).
+
+    Fires on a step that produces a deliverable file an earlier step
+    already produced. Two producing steps naming the same file is the
+    plan shape behind both #49 field failures: on 2026-10-10 the
+    redundant final write step looped reading the nested step record
+    to error_limit and failed a run whose deliverable was correct;
+    on 2026-10-19 the copy step overwrote the correct list with the
+    step record's own text and the run still reported done. A second
+    step that genuinely extends the same file (draft, then append)
+    is legitimate, so this is advisory only: it makes the redundancy
+    visible at approval, it does not block the plan. A step that
+    only checks the file, with no produce verb in its When, never
+    warns."""
+    produced_by: dict[str, int] = {}
+    findings: list[LintFinding] = []
+    for s in steps:
+        if not _PRODUCE_VERB.search(s.instruction or ""):
+            continue
+        for target in sorted(_then_targets(s)):
+            first_step = produced_by.get(target)
+            if first_step is None:
+                produced_by[target] = s.id
+            else:
+                findings.append(LintFinding(
+                    s.id, "warn", "duplicate_deliverable",
+                    f"Step {s.id}: this step produces \"{target}\", "
+                    f"which step {first_step} already produced. A "
+                    f"later step that only copies the earlier step's "
+                    f"output is likely to copy it back through the "
+                    f"step record, which can overwrite a correct "
+                    f"deliverable with record text, so check that "
+                    f"this step adds work step {first_step} does not "
+                    f"already claim, or fold it into step "
+                    f"{first_step}."))
+    return findings
+
+
 def _workspace_file_set(workspace_files) -> set[str] | None:
     """Normalize the optional workspace root file set for lint_plan.
 
@@ -423,6 +517,72 @@ def _workspace_warnings(task: str, steps: list, workspace_set,
             f"declare an answer-only result. Name the deliverable "
             f"file the user should open, or state explicitly that "
             f"the result is answer-only."))
+    return findings
+
+
+def _step_narrows_intent(step) -> LintFinding | None:
+    intent = getattr(step, "intent", "") or ""
+    scope_match = _EXHAUSTIVE_SCOPE.search(intent)
+    if not scope_match:
+        return None
+    when = step.instruction or ""
+    then = step.done_when or ""
+    when_then = f"{when}\n{then}"
+    if _RETAINS_SCOPE.search(when_then):
+        return None
+    if not _EXTREMUM_WORDS.search(when_then):
+        return None
+    if not (_PRODUCE_VERB.search(when) or _mentions(then)):
+        return None
+    scope_phrase = scope_match.group(0)
+    return LintFinding(
+        step.id, "warn", "plan_narrowing",
+        f"Step {step.id}: Intent promises {scope_phrase}, but When and Then "
+        f"narrow the deliverable to a single item — plan narrowing drops "
+        f"the remaining items from the deliverable.")
+
+
+def _step_narrows_task_scope(task: str, step) -> LintFinding | None:
+    task_scope = _EXHAUSTIVE_SCOPE.search(task or "")
+    if not task_scope:
+        return None
+    when = step.instruction or ""
+    then = step.done_when or ""
+    intent = getattr(step, "intent", "") or ""
+    all_step_text = f"{intent}\n{when}\n{then}"
+    if _RETAINS_SCOPE.search(all_step_text):
+        return None
+    if not _EXTREMUM_WORDS.search(f"{when}\n{then}"):
+        return None
+    if not (_PRODUCE_VERB.search(when) or _mentions(then)):
+        return None
+    scope_phrase = task_scope.group(0)
+    return LintFinding(
+        step.id, "warn", "plan_narrowing",
+        f"Step {step.id}: the task and earlier read steps require "
+        f"{scope_phrase}, but When and Then narrow the deliverable to "
+        f"a single item — plan narrowing drops the remaining items from "
+        f"the deliverable.")
+
+
+def _check_step_narrowing(task: str, step, earlier_gathers: bool) -> LintFinding | None:
+    intent_finding = _step_narrows_intent(step)
+    if intent_finding is not None:
+        return intent_finding
+    if not earlier_gathers:
+        return None
+    return _step_narrows_task_scope(task, step)
+
+
+def _plan_narrowing_warnings(task: str, steps: list) -> list[LintFinding]:
+    findings: list[LintFinding] = []
+    earlier_gathers = False
+    for step in steps:
+        finding = _check_step_narrowing(task, step, earlier_gathers)
+        if finding is not None:
+            findings.append(finding)
+        if _gathers_sources(step):
+            earlier_gathers = True
     return findings
 
 
@@ -550,6 +710,8 @@ def lint_plan(task: str, steps: list,
     if drift is not None:
         findings.append(drift)
     findings.extend(_attested_compile_warnings(steps))
+    findings.extend(_plan_narrowing_warnings(task, steps))
+    findings.extend(_duplicate_deliverable_warnings(steps))
     findings.extend(_workspace_warnings(
         task, steps, workspace_set, generic_listing, indexes_any,
         output_files))

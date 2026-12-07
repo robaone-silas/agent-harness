@@ -125,70 +125,167 @@ def check(name, cond, detail=""):
 
 
 def parse(text):
-    plan, err = gherkin.parse_feature(text)
-    assert plan is not None, err
-    return planner.to_plan_steps(plan)
+    parsed_plan, parse_error = gherkin.parse_feature(text)
+    assert parsed_plan is not None, parse_error
+    return planner.to_plan_steps(parsed_plan)
 
 
 def warnings_for(task, plan_text):
     findings = planlint.lint_plan(task, parse(plan_text))
-    return [f for f in findings if f.code == "attested_compile"]
+    return [finding for finding in findings if finding.code == "attested_compile"]
 
 
 def t_marcus_plan_warns_on_the_compile_step():
-    ws = warnings_for(MARCUS_TASK, MARCUS_PLAN)
-    check("exactly one attested-compile warning", len(ws) == 1,
-          str([(f.step_id, f.detail) for f in ws]))
-    check("the warning is on the compile step", ws[0].step_id == 3,
-          str(ws[0].step_id))
+    warnings = warnings_for(MARCUS_TASK, MARCUS_PLAN)
+    check("exactly one attested-compile warning", len(warnings) == 1,
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+    check("the warning is on the compile step", warnings[0].step_id == 3,
+          str(warnings[0].step_id))
     check("the warning is warn level, never an error",
-          ws[0].level == "warn", ws[0].level)
+          warnings[0].level == "warn", warnings[0].level)
     check("the warning names the deliverable",
-          "work_list.txt" in ws[0].detail, ws[0].detail)
+          "work_list.txt" in warnings[0].detail, warnings[0].detail)
 
 
 def t_tomas_plan_warns_on_the_compile_step():
-    ws = warnings_for(TOMAS_TASK, TOMAS_PLAN)
-    check("tomas compile step warns", len(ws) == 1
-          and ws[0].step_id == 6,
-          str([(f.step_id, f.code) for f in ws]))
+    warnings = warnings_for(TOMAS_TASK, TOMAS_PLAN)
+    check("tomas compile step warns", len(warnings) == 1
+          and warnings[0].step_id == 6,
+          str([(finding.step_id, finding.code) for finding in warnings]))
 
 
 def t_machine_checked_compile_does_not_warn():
-    ws = warnings_for("Create an audit index of the files.",
-                      PRIYA_PLAN)
-    check("indexes-guarded compile does not warn", ws == [],
-          str([(f.step_id, f.detail) for f in ws]))
-    checked = MARCUS_PLAN.replace(
+    warnings = warnings_for("Create an audit index of the files.",
+                            PRIYA_PLAN)
+    check("indexes-guarded compile does not warn", warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+    checked_plan = MARCUS_PLAN.replace(
         'Then "work_list.txt" contains the compiled work list',
         'Then "work_list.txt" contains "Repair Job Details"')
-    ws = warnings_for(MARCUS_TASK, checked)
+    warnings = warnings_for(MARCUS_TASK, checked_plan)
     check("a content-bearing clause on the deliverable silences it",
-          ws == [], str([(f.step_id, f.detail) for f in ws]))
+          warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
 
 
 def t_daniel_plan_names_the_deliverable_not_a_source():
-    ws = warnings_for(DANIEL_TASK, DANIEL_PLAN)
-    check("daniel compile step warns once", len(ws) == 1
-          and ws[0].step_id == 2,
-          str([(f.step_id, f.code) for f in ws]))
+    warnings = warnings_for(DANIEL_TASK, DANIEL_PLAN)
+    check("daniel compile step warns once", len(warnings) == 1
+          and warnings[0].step_id == 2,
+          str([(finding.step_id, finding.code) for finding in warnings]))
     check("the warning names the deliverable pack-contents.md",
-          "pack-contents.md" in ws[0].detail, ws[0].detail)
+          "pack-contents.md" in warnings[0].detail, warnings[0].detail)
     check("the warning does not name a must-not-change source file",
-          "appendix-a-financials.pdf" not in ws[0].detail,
-          ws[0].detail)
+          "appendix-a-financials.pdf" not in warnings[0].detail,
+          warnings[0].detail)
+
+
+def t_checked_deliverable_does_not_fall_back_to_source_files():
+    contains_checked_plan = DANIEL_PLAN.replace(
+        'Then "pack-contents.md" contains entries for all six files listed in step 1',
+        'Then "pack-contents.md" contains "appendix-a-financials.pdf"')
+    warnings = warnings_for(DANIEL_TASK, contains_checked_plan)
+    check("contains-checked deliverable does not fall back to source files",
+          warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+
+    indexes_checked_plan = DANIEL_PLAN.replace(
+        'Then "pack-contents.md" contains entries for all six files listed in step 1',
+        'Then "pack-contents.md" indexes the files from step 1')
+    warnings = warnings_for(DANIEL_TASK, indexes_checked_plan)
+    check("indexes-checked deliverable does not fall back to source files",
+          warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+
+
+def t_fallback_to_done_when_mentions_when_no_leading_quoted_subject():
+    unquoted_then_plan = """Feature: Summarize notes
+  Scenario: Step 1 - Read notes
+    When I read "alpha.txt" and "beta.txt"
+    Then the output shows the note contents
+  Scenario: Step 2 - Compile summary
+    When I compile "alpha.txt" and "beta.txt" and write summary.txt
+    Then summary.txt lists descriptions for alpha.txt and beta.txt
+"""
+    warnings = warnings_for("Summarize alpha.txt and beta.txt to summary.txt.",
+                            unquoted_then_plan)
+    check("unquoted prose Then falls back to done_when mentions",
+          len(warnings) == 1 and warnings[0].step_id == 2,
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+    check("done_when fallback warns on alphabetically-first mention",
+          "alpha.txt" in warnings[0].detail,
+          warnings[0].detail)
+
+    unquoted_deliverable_only_plan = """Feature: Summarize notes
+  Scenario: Step 1 - Read notes
+    When I read "alpha.txt" and "beta.txt"
+    Then the output shows the note contents
+  Scenario: Step 2 - Compile summary
+    When I compile "alpha.txt" and "beta.txt" and write summary.txt
+    Then summary.txt lists descriptions for the files from step 1
+"""
+    warnings = warnings_for("Summarize notes to summary.txt.",
+                            unquoted_deliverable_only_plan)
+    check("unquoted Then naming only deliverable warns on summary.txt",
+          len(warnings) == 1 and "summary.txt" in warnings[0].detail,
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+
+    checked_deliverable_plan = unquoted_deliverable_only_plan + """  Scenario: Step 3 - Verify summary
+    When I read "summary.txt"
+    Then "summary.txt" contains "Summary"
+"""
+    warnings = warnings_for("Summarize notes to summary.txt.",
+                            checked_deliverable_plan)
+    check("checked done_when fallback does not fall through to When source mentions",
+          warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+
+
+def t_fallback_to_when_mentions_when_then_names_no_files():
+    no_file_in_then_plan = """Feature: Compile report
+  Scenario: Step 1 - Read source
+    When I read "source-a.txt"
+    Then the output shows the source contents
+  Scenario: Step 2 - Write report
+    When I compile the records from step 1 into report.md
+    Then the compiled report is complete
+"""
+    warnings = warnings_for("Compile report.md from source-a.txt.",
+                            no_file_in_then_plan)
+    check("Then without file mentions falls back to When mentions",
+          len(warnings) == 1 and warnings[0].step_id == 2
+          and "report.md" in warnings[0].detail,
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+
+
+def t_preservation_clause_in_then_not_treated_as_deliverable():
+    preservation_only_then_plan = """Feature: Compile report safely
+  Scenario: Step 1 - Read source
+    When I read "alpha-source.txt"
+    Then the output shows the source contents
+  Scenario: Step 2 - Write report
+    When I compile the notes into z-report.md
+    Then "alpha-source.txt" remains unchanged
+"""
+    warnings = warnings_for("Compile z-report.md without changing alpha-source.txt.",
+                            preservation_only_then_plan)
+    check("preservation-only Then falls back to When deliverable, not preserved source",
+          len(warnings) == 1 and warnings[0].step_id == 2
+          and "z-report.md" in warnings[0].detail
+          and "alpha-source.txt" not in warnings[0].detail,
+          str([(finding.step_id, finding.detail) for finding in warnings]))
 
 
 def t_no_earlier_reads_no_warning():
-    single = """Feature: Write a note
+    single_step_plan = """Feature: Write a note
   Scenario: Step 1 - Write the note
     When I write the note to note.txt
     Then "note.txt" contains the note
 """
-    ws = warnings_for("Write a note in a file.", single)
-    check("a lone write step does not warn", ws == [],
-          str([(f.step_id, f.detail) for f in ws]))
-    no_reads = """Feature: Two writes
+    warnings = warnings_for("Write a note in a file.", single_step_plan)
+    check("a lone write step does not warn", warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
+    no_reads_plan = """Feature: Two writes
   Scenario: Step 1 - Write the draft
     When I write the draft to draft.txt
     Then "draft.txt" exists
@@ -196,15 +293,19 @@ def t_no_earlier_reads_no_warning():
     When I compile the final version and write it to final.txt
     Then "final.txt" contains the final version
 """
-    ws = warnings_for("Write the final version in a file.", no_reads)
-    check("no earlier read steps, no warning", ws == [],
-          str([(f.step_id, f.detail) for f in ws]))
+    warnings = warnings_for("Write the final version in a file.", no_reads_plan)
+    check("no earlier read steps, no warning", warnings == [],
+          str([(finding.step_id, finding.detail) for finding in warnings]))
 
 
 def main():
     t_marcus_plan_warns_on_the_compile_step()
     t_tomas_plan_warns_on_the_compile_step()
     t_daniel_plan_names_the_deliverable_not_a_source()
+    t_checked_deliverable_does_not_fall_back_to_source_files()
+    t_fallback_to_done_when_mentions_when_no_leading_quoted_subject()
+    t_fallback_to_when_mentions_when_then_names_no_files()
+    t_preservation_clause_in_then_not_treated_as_deliverable()
     t_machine_checked_compile_does_not_warn()
     t_no_earlier_reads_no_warning()
     print("\nAll attested-compile warning tests passed.")

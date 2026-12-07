@@ -326,6 +326,81 @@ def _gathers_sources(step) -> bool:
                 or _GENERIC_LISTING.search(when))
 
 
+def _then_clauses(step) -> list[str]:
+    """Non-empty, stripped Then clauses for a step."""
+    return [clause.strip() for clause in (step.done_when or "").split("\n")
+            if clause.strip()]
+
+
+def _is_deliverable_clause(clause: str) -> bool:
+    """True when a Then clause is about a deliverable rather than a file
+    meant to be absent or left unchanged."""
+    return (not _verify.absence_intent(clause)
+            and not _verify.preservation_intent(clause))
+
+
+def _content_checked_targets(steps: list) -> set[str]:
+    """Deliverables guarded by at least one content-bearing machine verifier."""
+    checked_targets: set[str] = set()
+    for step in steps:
+        for clause in _then_clauses(step):
+            parsed = _verify.parse_then(clause)
+            if parsed and parsed[0] in _CONTENT_CHECKS and parsed[1]:
+                checked_targets.add(parsed[1])
+    return checked_targets
+
+
+def _done_when_mentions(step) -> set[str]:
+    """File-ish mentions across deliverable Then clauses (excluding absence
+    and preservation clauses)."""
+    mentions: set[str] = set()
+    for clause in _then_clauses(step):
+        if _is_deliverable_clause(clause):
+            mentions |= _mentions(clause)
+    return mentions
+
+
+def _step_compile_deliverables(step, checked_targets: set[str]) -> set[str]:
+    """Candidate deliverable targets for an attested-compile step, resolved
+    before filtering out content-checked targets so a checked subject
+    never falls through to source mentions."""
+    candidates = (
+        _then_targets(step)
+        or _done_when_mentions(step)
+        or _mentions(step.instruction or "")
+    )
+    return {candidate for candidate in candidates
+            if candidate not in checked_targets}
+
+
+def _attested_compile_finding(step,
+                              checked_targets: set[str]) -> LintFinding | None:
+    """Build an attested_compile warning for one producing step if every
+    Then clause guarding its un-checked deliverable rests on trust."""
+    if not _PRODUCE_VERB.search(step.instruction or ""):
+        return None
+    clauses = _then_clauses(step)
+    if not clauses or not all(_verify.parse_then(clause) is None
+                              for clause in clauses):
+        return None
+    deliverables = _step_compile_deliverables(step, checked_targets)
+    if not deliverables:
+        return None
+    target = sorted(deliverables)[0]
+    return LintFinding(
+        step.id, "warn", "attested_compile",
+        f"Step {step.id}: this step compiles \"{target}\" "
+        f"from what earlier steps read, but every Then "
+        f"clause guarding it is on trust, so nothing "
+        f"checks that the compiled file keeps what those "
+        f"steps gathered (the details and fields in the "
+        f"source records). The completeness of "
+        f"\"{target}\" rests entirely on the model's "
+        f"word; approve knowing that, or ask for a "
+        f"machine-checkable clause where the content is "
+        f"known ahead of time.")
+
+
 def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     """The read-then-compile trust warning (issue #37).
 
@@ -340,51 +415,16 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     in the plan does not rest entirely on trust and never warns.
     Advisory only, like every warning: it makes the trust visible
     at approval, it does not block the plan."""
-    checked: set[str] = set()
-    for s in steps:
-        for t in (s.done_when or "").split("\n"):
-            parsed = _verify.parse_then(t.strip())
-            if parsed and parsed[0] in _CONTENT_CHECKS and parsed[1]:
-                checked.add(parsed[1])
+    checked_targets = _content_checked_targets(steps)
     findings: list[LintFinding] = []
-    gathered = False
-    for s in steps:
-        when = s.instruction or ""
-        if gathered and _PRODUCE_VERB.search(when):
-            # The warning must name the deliverable the step writes,
-            # not any file its Then clauses happen to mention. The
-            # Then clauses' subjects are the files the step's checks
-            # guard (issue #77: a Then enumerating the source files
-            # it describes let the alphabetically-first source file
-            # win over the deliverable); only when no Then names a
-            # subject do the raw mentions stand in.
-            deliverables = {p for p in _then_targets(s)
-                            if p not in checked}
-            if not deliverables:
-                deliverables = {p for p in _mentions(s.done_when or "")
-                                if p not in checked}
-            if not deliverables:
-                deliverables = {p for p in _mentions(when)
-                                if p not in checked}
-            thens = [t.strip() for t in (s.done_when or "").split("\n")
-                     if t.strip()]
-            if deliverables and thens and all(
-                    _verify.parse_then(t) is None for t in thens):
-                target = sorted(deliverables)[0]
-                findings.append(LintFinding(
-                    s.id, "warn", "attested_compile",
-                    f"Step {s.id}: this step compiles \"{target}\" "
-                    f"from what earlier steps read, but every Then "
-                    f"clause guarding it is on trust, so nothing "
-                    f"checks that the compiled file keeps what those "
-                    f"steps gathered (the details and fields in the "
-                    f"source records). The completeness of "
-                    f"\"{target}\" rests entirely on the model's "
-                    f"word; approve knowing that, or ask for a "
-                    f"machine-checkable clause where the content is "
-                    f"known ahead of time."))
-        if _gathers_sources(s):
-            gathered = True
+    gathered_sources = False
+    for step in steps:
+        if gathered_sources:
+            finding = _attested_compile_finding(step, checked_targets)
+            if finding is not None:
+                findings.append(finding)
+        if _gathers_sources(step):
+            gathered_sources = True
     return findings
 
 
@@ -396,13 +436,9 @@ def _then_targets(step) -> set[str]:
     the clause wants gone (absence) or left as it was (preservation).
     """
     targets: set[str] = set()
-    for clause in (step.done_when or "").split("\n"):
-        clause = clause.strip()
-        if not clause:
-            continue
+    for clause in _then_clauses(step):
         subject = _verify.then_subject_file(clause)
-        if subject and not _verify.absence_intent(clause) \
-                and not _verify.preservation_intent(clause):
+        if subject and _is_deliverable_clause(clause):
             targets.add(subject)
     return targets
 
@@ -424,17 +460,17 @@ def _duplicate_deliverable_warnings(steps: list) -> list[LintFinding]:
     warns."""
     produced_by: dict[str, int] = {}
     findings: list[LintFinding] = []
-    for s in steps:
-        if not _PRODUCE_VERB.search(s.instruction or ""):
+    for step in steps:
+        if not _PRODUCE_VERB.search(step.instruction or ""):
             continue
-        for target in sorted(_then_targets(s)):
+        for target in sorted(_then_targets(step)):
             first_step = produced_by.get(target)
             if first_step is None:
-                produced_by[target] = s.id
+                produced_by[target] = step.id
             else:
                 findings.append(LintFinding(
-                    s.id, "warn", "duplicate_deliverable",
-                    f"Step {s.id}: this step produces \"{target}\", "
+                    step.id, "warn", "duplicate_deliverable",
+                    f"Step {step.id}: this step produces \"{target}\", "
                     f"which step {first_step} already produced. A "
                     f"later step that only copies the earlier step's "
                     f"output is likely to copy it back through the "
@@ -629,8 +665,7 @@ def lint_plan(task: str, steps: list,
         if _GENERIC_LISTING.search(s.instruction or "") \
                 or _GENERIC_LISTING.search(s.done_when or ""):
             generic_listing = True
-        thens = [text.strip() for text in (s.done_when or "").split("\n")
-                 if text.strip()]
+        thens = _then_clauses(s)
         per_item_counts: dict[str, int] = {}
         completeness_targets: set[str] = set()
         for clause in thens:
@@ -647,8 +682,7 @@ def lint_plan(task: str, steps: list,
                         f"Step {s.id}: Then reads like a check but matches no "
                         f"verifier — it will be taken on trust: {clause[:80]}"))
                 subject = _verify.then_subject_file(clause)
-                if subject and not _verify.absence_intent(clause) \
-                        and not _verify.preservation_intent(clause):
+                if subject and _is_deliverable_clause(clause):
                     # The clause names a deliverable target even
                     # though no verifier parses it: count it as one,
                     # and give it the dangling check every parsed

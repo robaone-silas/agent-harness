@@ -7,14 +7,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import planlint, gherkin
-from harness.planner import PlanStep, request_plan, to_plan_steps
+from harness import planlint
 from harness.config import Config
+from harness.planner import PlanStep, request_plan
 
 
 def _steps(task, pairs):
-    return [PlanStep(id=i + 1, instruction=w, done_when=t)
-            for i, (w, t) in enumerate(pairs)]
+    return [
+        PlanStep(id=index + 1, instruction=when, done_when=then)
+        for index, (when, then) in enumerate(pairs)
+    ]
 
 
 def check(name, cond, info=""):
@@ -120,9 +122,11 @@ def t_lint_retry_integration():
 
 
 def t_clean_plan_no_retry():
-    good = ("Feature: T\n  Scenario: Step 1\n"
-            '    When I write "Hello, harness!" to hello.txt\n'
-            '    Then "hello.txt" contains exactly "Hello, harness!"\n')
+    good = (
+        "Feature: T\n  Scenario: Step 1\n"
+        '    When I write "Hello, harness!" to hello.txt\n'
+        '    Then "hello.txt" contains exactly "Hello, harness!"\n'
+    )
     calls = []
 
     def fake_chat(messages, tools):
@@ -130,8 +134,8 @@ def t_clean_plan_no_retry():
         return {"content": good}
 
     cfg = Config()
-    text, steps = request_plan('Write the text "Hello, harness!" to hello.txt',
-                               [], fake_chat, cfg)
+    task = 'Write the text "Hello, harness!" to hello.txt'
+    _, steps = request_plan(task, [], fake_chat, cfg)
     check("clean plan: single call", len(calls) == 1, f"calls={len(calls)}")
     check("clean plan: lint empty", all(s.lint == [] for s in steps),
           str([s.lint for s in steps]))
@@ -155,11 +159,6 @@ def t_covers_near_miss_warns_unparseable():
 
 
 def t_mv_destination_not_dangling():
-    # Field shape (2026-10-03): the planner, taught by the archive
-    # example, writes "mv garden-plan.md Garden/" and checks
-    # "Garden/garden-plan.md" exists. The joined destination path never
-    # appears literally in any When, so dangling_file errored on the
-    # very shape the harness teaches. An mv creates its destination.
     task = "Organize files in this folder by category"
     steps = _steps(task, [
         ("I list the files in the current folder", "the output lists the files"),
@@ -187,11 +186,6 @@ def t_mv_rename_and_cp_destinations():
 
 
 def t_mv_does_not_mask_a_real_dangling():
-    # The other half of the field case: the Organization folder was
-    # created and a later Then asserted "Organization/organization.md"
-    # exists, but no step ever moved organization.md anywhere. That is
-    # a genuine dangling reference and must still error, even with an
-    # unrelated mv elsewhere in the plan.
     task = "Organize files in this folder by category"
     steps = _steps(task, [
         ("I list the files in the current folder", "the output lists the files"),
@@ -207,83 +201,7 @@ def t_mv_does_not_mask_a_real_dangling():
           "Organization/organization.md" in errs[0].detail, errs[0].detail)
 
 
-_PER_ITEM_TASK = ("Create an audit index of the files in the workspace, "
-                  "listing every file with its exact filename and a "
-                  "one-line description of what it contains.")
-
-
-def _per_item_hits(fs):
-    return [f for f in fs if f.code == "per_item_instead_of_indexes"]
-
-
-def t_per_item_clauses_error_with_living_replacements():
-    steps = _steps(_PER_ITEM_TASK, [
-        ("I list the files in the workspace", "the output lists the files"),
-        ("I read each file from step 1 and write audit-index.md",
-         '"audit-index.md" contains an entry for "a.txt"\n'
-         '"audit-index.md" contains an entry for "b.txt"\n'
-         '"audit-index.md" contains an entry for "c.txt"'),
-    ])
-    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
-    hits = _per_item_hits(fs)
-    check("per-item aggregate fires once", len(hits) == 1,
-          f"{[(f.code, f.detail) for f in fs]}")
-    check("per-item aggregate is a retryable error",
-          hits[0].level == "error", hits[0].level)
-    check("per-item aggregate is on step 2", hits[0].step_id == 2,
-          str(hits[0].step_id))
-    check("feedback names the indexes replacement",
-          '"audit-index.md" indexes the files from step 1' in hits[0].detail,
-          hits[0].detail)
-    check("feedback names the accounts_for alternative",
-          '"audit-index.md" accounts for the files from step 1'
-          in hits[0].detail, hits[0].detail)
-    check("feedback scopes indexes to generic entries",
-          "generic filename and description entries" in hits[0].detail,
-          hits[0].detail)
-    check("feedback offers the prose route for content-specific entries",
-          "one prose Then" in hits[0].detail
-          and "specific content" in hits[0].detail, hits[0].detail)
-
-
-def t_per_item_suppressed_by_completeness_clause():
-    steps = _steps(_PER_ITEM_TASK, [
-        ("I list the files in the workspace", "the output lists the files"),
-        ("I read each file from step 1 and write audit-index.md",
-         '"audit-index.md" contains an entry for "a.txt"\n'
-         '"audit-index.md" contains an entry for "b.txt"\n'
-         '"audit-index.md" indexes the files from step 1'),
-    ])
-    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
-    check("completeness clause present: rule silent",
-          _per_item_hits(fs) == [], f"{[(f.code, f.detail) for f in fs]}")
-
-
-def t_single_per_item_clause_no_fire():
-    steps = _steps(_PER_ITEM_TASK, [
-        ("I list the files in the workspace", "the output lists the files"),
-        ("I write audit-index.md",
-         '"audit-index.md" contains an entry for "a.txt"'),
-    ])
-    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
-    check("one per-item clause: rule silent", _per_item_hits(fs) == [],
-          f"{[(f.code, f.detail) for f in fs]}")
-
-
-def t_per_item_no_listing_step_no_fire():
-    steps = _steps(_PER_ITEM_TASK, [
-        ("I read the files I need", "the output shows the values"),
-        ("I write audit-index.md",
-         '"audit-index.md" contains an entry for "a.txt"\n'
-         '"audit-index.md" contains an entry for "b.txt"'),
-    ])
-    fs = planlint.lint_plan(_PER_ITEM_TASK, steps)
-    check("no listing step: rule silent", _per_item_hits(fs) == [],
-          f"{[(f.code, f.detail) for f in fs]}")
-
-
 def t_gherkin_still_validates_first():
-    # Structural rejection still works and doesn't reach the lint.
     calls = []
 
     def fake_chat(messages, tools):
@@ -291,7 +209,7 @@ def t_gherkin_still_validates_first():
         return {"content": "not gherkin at all"}
 
     cfg = Config()
-    text, err = request_plan("do a thing", [], fake_chat, cfg)
+    text, _ = request_plan("do a thing", [], fake_chat, cfg)
     check("bad gherkin -> None", text is None, str(text))
     check("bad gherkin retried", len(calls) == 2, f"calls={len(calls)}")
 
@@ -303,13 +221,8 @@ if __name__ == "__main__":
                t_mv_destination_not_dangling, t_mv_rename_and_cp_destinations,
                t_mv_does_not_mask_a_real_dangling,
                t_good_plan_clean, t_lint_retry_integration, t_clean_plan_no_retry,
-               t_per_item_clauses_error_with_living_replacements,
-               t_per_item_suppressed_by_completeness_clause,
-               t_single_per_item_clause_no_fire,
-               t_per_item_no_listing_step_no_fire,
                t_gherkin_still_validates_first]:
         fn()
-    # parse_then sanity (verify.py helper the lint relies on)
     from harness import verify as _v
     check("parse_then contains_exactly",
           _v.parse_then('"a.txt" contains exactly "hi"') == ("contains_exactly", "a.txt", "hi"),

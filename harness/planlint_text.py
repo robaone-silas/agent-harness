@@ -175,19 +175,23 @@ def _gathers_sources(step) -> bool:
     return has_named_read or bool(_GENERIC_LISTING.search(when))
 
 
+def _then_clauses(step) -> list[str]:
+    """Non-empty, stripped Then clauses for a step."""
+    return [clause.strip() for clause in (step.done_when or "").split("\n") if clause.strip()]
+
+
+def _is_deliverable_clause(clause: str) -> bool:
+    """True when a Then clause concerns a deliverable rather than an absent or preserved file."""
+    return not (_verify.absence_intent(clause) or _verify.preservation_intent(clause))
+
+
 def _then_targets(step) -> set[str]:
     """Deliverable files a step's Then clauses name."""
     targets: set[str] = set()
-    for clause in (step.done_when or "").split("\n"):
-        stripped = clause.strip()
-        if not stripped:
-            continue
-        subject = _verify.then_subject_file(stripped)
-        if not subject:
-            continue
-        if _verify.absence_intent(stripped) or _verify.preservation_intent(stripped):
-            continue
-        targets.add(subject)
+    for clause in _then_clauses(step):
+        subject = _verify.then_subject_file(clause)
+        if subject and _is_deliverable_clause(clause):
+            targets.add(subject)
     return targets
 
 

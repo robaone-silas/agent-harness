@@ -120,10 +120,12 @@ from .planlint_text import (  # noqa: F401
     _TARGET_FILE,
     _WRITE_VERB,
     _gathers_sources,
+    _is_deliverable_clause,
     _mentions,
     _move_destinations,
     _per_item_target,
     _plan_text,
+    _then_clauses,
     _then_targets,
     _workspace_file_set,
 )
@@ -184,7 +186,7 @@ def _lint_unparsed_clause(
         detail = f"Step {step_id}: Then reads like a check but matches no verifier — it will be taken on trust: {clause[:80]}"
         state.findings.append(LintFinding(step_id, "warn", "unparseable_check", detail))
     subject = _verify.then_subject_file(clause)
-    if not subject or _verify.absence_intent(clause) or _verify.preservation_intent(clause):
+    if not subject or not _is_deliverable_clause(clause):
         return
     state.output_files.add(subject)
     if subject not in state.known:
@@ -222,10 +224,9 @@ def _lint_parsed_clause(
 
 def _lint_step(step, state: _LintState) -> None:
     _record_step_inputs(step, state)
-    thens = [text.strip() for text in (step.done_when or "").split("\n") if text.strip()]
     per_item_counts: dict[str, int] = {}
     completeness_targets: set[str] = set()
-    for clause in thens:
+    for clause in _then_clauses(step):
         parsed = _verify.parse_then(clause)
         if parsed is None:
             _lint_unparsed_clause(step.id, clause, state, per_item_counts)

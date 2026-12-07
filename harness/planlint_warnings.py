@@ -16,8 +16,10 @@ from .planlint_text import (
     _RETAINS_SCOPE,
     _SPEC_STEMS,
     _gathers_sources,
+    _is_deliverable_clause,
     _mentions,
     _plan_text,
+    _then_clauses,
     _then_targets,
 )
 
@@ -82,25 +84,35 @@ def _intent_drift(task: str, steps: list) -> LintFinding | None:
 
 def _step_content_checked_targets(step) -> set[str]:
     targets: set[str] = set()
-    for clause in (step.done_when or "").split("\n"):
-        parsed = _verify.parse_then(clause.strip())
+    for clause in _then_clauses(step):
+        parsed = _verify.parse_then(clause)
         if parsed and parsed[0] in _CONTENT_CHECKS and parsed[1]:
             targets.add(parsed[1])
     return targets
 
 
 def _content_checked_targets(steps: list) -> set[str]:
-    checked: set[str] = set()
+    checked_targets: set[str] = set()
     for step in steps:
-        checked |= _step_content_checked_targets(step)
-    return checked
+        checked_targets |= _step_content_checked_targets(step)
+    return checked_targets
 
 
-def _attested_deliverables(step, checked: set[str]) -> set[str]:
-    then_mentions = {path for path in _mentions(step.done_when or "") if path not in checked}
-    if then_mentions:
-        return then_mentions
-    return {path for path in _mentions(step.instruction or "") if path not in checked}
+def _done_when_mentions(step) -> set[str]:
+    mentions: set[str] = set()
+    for clause in _then_clauses(step):
+        if _is_deliverable_clause(clause):
+            mentions |= _mentions(clause)
+    return mentions
+
+
+def _attested_deliverables(step, checked_targets: set[str]) -> set[str]:
+    candidates = (
+        _then_targets(step)
+        or _done_when_mentions(step)
+        or _mentions(step.instruction or "")
+    )
+    return {candidate for candidate in candidates if candidate not in checked_targets}
 
 
 def _attested_compile_finding(step_id: int, target: str) -> LintFinding:
@@ -119,14 +131,18 @@ def _attested_compile_finding(step_id: int, target: str) -> LintFinding:
     return LintFinding(step_id, "warn", "attested_compile", detail)
 
 
-def _maybe_attested_compile_finding(step, gathered: bool, checked: set[str]) -> LintFinding | None:
+def _maybe_attested_compile_finding(
+    step,
+    gathered_sources: bool,
+    checked_targets: set[str],
+) -> LintFinding | None:
     when = step.instruction or ""
-    if not (gathered and _PRODUCE_VERB.search(when)):
+    if not (gathered_sources and _PRODUCE_VERB.search(when)):
         return None
-    thens = [clause.strip() for clause in (step.done_when or "").split("\n") if clause.strip()]
-    if not thens or not all(_verify.parse_then(clause) is None for clause in thens):
+    clauses = _then_clauses(step)
+    if not clauses or not all(_verify.parse_then(clause) is None for clause in clauses):
         return None
-    deliverables = _attested_deliverables(step, checked)
+    deliverables = _attested_deliverables(step, checked_targets)
     if not deliverables:
         return None
     return _attested_compile_finding(step.id, sorted(deliverables)[0])
@@ -134,15 +150,15 @@ def _maybe_attested_compile_finding(step, gathered: bool, checked: set[str]) -> 
 
 def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     """The read-then-compile trust warning (issue #37)."""
-    checked = _content_checked_targets(steps)
+    checked_targets = _content_checked_targets(steps)
     findings: list[LintFinding] = []
-    gathered = False
+    gathered_sources = False
     for step in steps:
-        finding = _maybe_attested_compile_finding(step, gathered, checked)
+        finding = _maybe_attested_compile_finding(step, gathered_sources, checked_targets)
         if finding is not None:
             findings.append(finding)
         if _gathers_sources(step):
-            gathered = True
+            gathered_sources = True
     return findings
 
 

@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import gherkin, planlint, planner
+from harness import gherkin, planlint, planner, verify
 from harness.config import Config
 
 MAYA_TASK = ("Make a docs index: for each of api-notes.md, deploy.md, "
@@ -206,6 +206,110 @@ def t_per_item_plan_fires_only_the_per_item_error():
           str([(finding.step_id, finding.code) for finding in per_item]))
 
 
+def t_retry_feedback_names_concrete_step_and_parseable_clauses():
+    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
+    detail = errors[0].detail
+    accounts_clause = '"docs-index.md" accounts for the files from step 1'
+    indexes_clause = '"docs-index.md" indexes the files from step 1'
+    contains_clause = '"docs-index.md" contains "<value>"'
+    contains_exact_clause = '"docs-index.md" contains exactly "<value>"'
+    preserves_clause = '"docs-index.md" preserves <fields> from step 1'
+    check("feedback includes step-numbered accounts_for",
+          accounts_clause in detail
+          and verify.parse_then(accounts_clause) == ("accounts_for", "docs-index.md", None),
+          detail)
+    check("feedback includes step-numbered indexes",
+          indexes_clause in detail
+          and verify.parse_then(indexes_clause) == ("indexes", "docs-index.md", None),
+          detail)
+    check("feedback includes parseable contains",
+          contains_clause in detail
+          and verify.parse_then(contains_clause) == ("contains", "docs-index.md", "<value>"),
+          detail)
+    check("feedback includes parseable contains_exactly",
+          contains_exact_clause in detail
+          and verify.parse_then(contains_exact_clause) == ("contains_exactly", "docs-index.md", "<value>"),
+          detail)
+    check("feedback includes step-numbered preserves",
+          preserves_clause in detail
+          and verify.parse_then('"docs-index.md" preserves title from step 1') == ("preserves", "docs-index.md", None),
+          detail)
+
+    three_step_plan = """Feature: Multi-step gather then compile
+  Scenario: Step 1 - List files
+    When I list the files in the workspace
+    Then the output lists alpha.txt and beta.txt
+  Scenario: Step 2 - Read files
+    When I read "alpha.txt" and "beta.txt"
+    Then the output shows the contents
+  Scenario: Step 3 - Compile summary
+    When I compile the notes and write summary.md
+    Then "summary.md" contains the compiled summary
+"""
+    step3_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
+                                three_step_plan, "unverified_deliverable")
+    check("feedback points to the most recent gathering step",
+          len(step3_errors) == 1
+          and '"summary.md" indexes the files from step 2' in step3_errors[0].detail
+          and '"summary.md" accounts for the files from step 2' in step3_errors[0].detail
+          and 'from step 2' in step3_errors[0].detail,
+          str([finding.detail for finding in step3_errors]))
+
+
+def t_per_item_unquoted_target_and_multi_mention_suppress():
+    unquoted_target_plan = """Feature: Docs index
+  Scenario: Step 1 - List the documents
+    When I list the files in the workspace
+    Then the output lists api-notes.md and deploy.md
+  Scenario: Step 2 - Write the docs index
+    When I write docs-index.md with one entry for each file from step 1
+    Then docs-index.md has one entry for api-notes.md
+    Then docs-index.md has one entry for deploy.md
+"""
+    check("unquoted per-item plan suppresses unverified_deliverable",
+          findings_for(MAYA_TASK, unquoted_target_plan, "unverified_deliverable") == [],
+          str([finding.detail for finding in findings_for(
+              MAYA_TASK, unquoted_target_plan, "unverified_deliverable")]))
+    check("unquoted per-item plan fires per_item_instead_of_indexes",
+          len(findings_for(MAYA_TASK, unquoted_target_plan, "per_item_instead_of_indexes")) == 1)
+
+    multi_mention_plan = """Feature: Docs index
+  Scenario: Step 1 - List the documents
+    When I list the files in the workspace
+    Then the output lists api-notes.md and deploy.md
+  Scenario: Step 2 - Write the docs index
+    When I write docs-index.md with one entry for each file from step 1
+    Then "docs-index.md" has one entry for api-notes.md
+    Then "docs-index.md" has one entry for deploy.md
+    Then "api-notes.md" is summarized inside "docs-index.md"
+"""
+    check("multi-mention per-item plan suppresses unverified_deliverable",
+          findings_for(MAYA_TASK, multi_mention_plan, "unverified_deliverable") == [],
+          str([finding.detail for finding in findings_for(
+              MAYA_TASK, multi_mention_plan, "unverified_deliverable")]))
+    check("multi-mention per-item plan fires per_item_instead_of_indexes",
+          len(findings_for(MAYA_TASK, multi_mention_plan, "per_item_instead_of_indexes")) == 1)
+
+
+def t_later_preserves_clause_silences_unverified_deliverable():
+    later_preserves_plan = """Feature: Work list
+  Scenario: Step 1 - Read repair notes
+    When I read "repair-amp.txt"
+    Then the output shows the repair fields
+  Scenario: Step 2 - Write work list
+    When I compile the repair fields and write work_list.txt
+    Then "work_list.txt" contains the compiled work list
+  Scenario: Step 3 - Verify preserved fields
+    When I inspect "work_list.txt"
+    Then "work_list.txt" preserves customer, item, and status from step 1
+"""
+    errors = findings_for("Compile repair-amp.txt into work_list.txt preserving customer, item, and status.",
+                          later_preserves_plan, "unverified_deliverable")
+    check("later-step preserves clause silences unverified_deliverable",
+          errors == [],
+          str([(finding.step_id, finding.detail) for finding in errors]))
+
+
 def _scripted(responses):
     seen_messages = []
 
@@ -262,6 +366,39 @@ def t_request_plan_accepts_the_corrected_plan():
         shutil.rmtree(workspace)
 
 
+def t_request_plan_still_accepts_other_errors_on_attempt_two():
+    dangling_plan = """Feature: Greeting
+  Scenario: Step 1 - Write greeting
+    When I write "Hello" to hello.txt
+    Then the file "greeting.txt" contains exactly "Hello"
+"""
+    workspace = tempfile.mkdtemp(prefix="unverified-other-errors-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": dangling_plan},
+            {"role": "assistant", "content": dangling_plan},
+        ])
+        text, steps = planner.request_plan(
+            'Write "Hello" to hello.txt', ["write_file"], fake, config)
+        check("request_plan still accepts dangling_file on attempt 2",
+              text is not None and isinstance(steps, list) and len(seen_messages) == 2,
+              str(steps))
+
+        fake_per_item, seen_per_item = _scripted([
+            {"role": "assistant", "content": PER_ITEM_PLAN},
+            {"role": "assistant", "content": PER_ITEM_PLAN},
+        ])
+        text_per_item, steps_per_item = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake_per_item, config)
+        check("request_plan still accepts per_item_instead_of_indexes on attempt 2",
+              text_per_item is not None and isinstance(steps_per_item, list)
+              and len(seen_per_item) == 2,
+              str(steps_per_item))
+    finally:
+        shutil.rmtree(workspace)
+
+
 def main():
     t_maya_single_clause_plan_is_an_error()
     t_priya_single_count_clause_plan_is_an_error()
@@ -269,8 +406,12 @@ def main():
     t_machine_checked_compile_does_not_fire()
     t_prose_only_step_with_no_gathered_sources_does_not_fire()
     t_per_item_plan_fires_only_the_per_item_error()
+    t_retry_feedback_names_concrete_step_and_parseable_clauses()
+    t_per_item_unquoted_target_and_multi_mention_suppress()
+    t_later_preserves_clause_silences_unverified_deliverable()
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()
+    t_request_plan_still_accepts_other_errors_on_attempt_two()
     print("\nAll unverified-deliverable gate tests passed.")
 
 

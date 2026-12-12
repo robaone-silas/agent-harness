@@ -15,7 +15,10 @@ from __future__ import annotations
 from . import gherkin
 from . import verify as _verify
 
-_COMPLETENESS_VERIFIERS = frozenset({"indexes", "accounts_for"})
+
+def _is_completeness_clause(clause: str) -> bool:
+    parsed = _verify.parse_then(clause)
+    return parsed is not None and parsed[0] in _verify.COMPLETENESS_VERIFIERS
 
 
 def plan_carries_completeness_check(plan_text: str) -> bool:
@@ -25,9 +28,8 @@ def plan_carries_completeness_check(plan_text: str) -> bool:
     parsed_plan, _parse_error = gherkin.parse_feature(plan_text)
     if parsed_plan is None:
         return False
-    for step in parsed_plan.steps:
-        for clause in step.then:
-            parsed = _verify.parse_then(clause)
-            if parsed is not None and parsed[0] in _COMPLETENESS_VERIFIERS:
-                return True
-    return False
+    return any(
+        _is_completeness_clause(clause)
+        for step in parsed_plan.steps
+        for clause in step.then
+    )

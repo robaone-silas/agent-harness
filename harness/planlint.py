@@ -205,7 +205,7 @@ def _lint_parsed_clause(
     completeness_targets: set[str],
 ) -> None:
     verb, path, value = parsed
-    if verb in ("indexes", "accounts_for") and path:
+    if verb in _verify.COMPLETENESS_VERIFIERS and path:
         completeness_targets.add(path)
         state.indexes_any = True
     if path:

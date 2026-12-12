@@ -82,6 +82,33 @@ WORD_ONLY_PLAN = """Feature: Build the indexes list
     Then "note.txt" contains the note
 """
 
+# Retired covers clause: the old runner regex accepted "covers", while
+# the harness parser treats it as unparsed (on trust), so it never counts.
+RETIRED_COVERS_PLAN = PRIYA_PLAN.replace(
+    'Then "audit-index.md" has one entry for each file from step 1, and each entry gives the exact filename and a one-line description of what it contains',
+    'Then "audit-index.md" covers the files from step 1')
+
+# Unparsed Then clause containing literal "indexes" or "accounts" prose:
+# proves the Then-clause parser boundary rather than just Intent/Feature prose.
+PROSE_IN_THEN_INDEXES_PLAN = """Feature: Note creation
+  Scenario: Step 1 - Write the note
+    Intent: save note.txt
+    When I write the note to note.txt
+    Then "note.txt" lists the indexes
+"""
+
+PROSE_IN_THEN_ACCOUNTS_PLAN = """Feature: Note creation
+  Scenario: Step 1 - Write the note
+    Intent: save note.txt
+    When I write the note to note.txt
+    Then "note.txt" lists the accounts
+"""
+
+# Completeness check written as an And continuation after another Then clause.
+AND_CONTINUATION_PLAN = PRIYA_PLAN.replace(
+    'Then "audit-index.md" has one entry for each file from step 1, and each entry gives the exact filename and a one-line description of what it contains',
+    'Then "audit-index.md" exists\n    And "audit-index.md" indexes the files from step 1')
+
 
 def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name
@@ -122,6 +149,23 @@ def t_unparseable_text_carries_no_check():
           plan_carries_completeness_check("") is False)
 
 
+def t_retired_covers_clause_carries_no_check():
+    check("retired covers clause carries no check",
+          plan_carries_completeness_check(RETIRED_COVERS_PLAN) is False)
+
+
+def t_prose_keyword_inside_unparsed_then_carries_no_check():
+    check("literal indexes in an unparsed Then clause carries no check",
+          plan_carries_completeness_check(PROSE_IN_THEN_INDEXES_PLAN) is False)
+    check("literal accounts in an unparsed Then clause carries no check",
+          plan_carries_completeness_check(PROSE_IN_THEN_ACCOUNTS_PLAN) is False)
+
+
+def t_and_continuation_completeness_clause_carries_a_check():
+    check("completeness clause on an And continuation carries a check",
+          plan_carries_completeness_check(AND_CONTINUATION_PLAN) is True)
+
+
 def main():
     t_priya_post_landing_plan_carries_a_check()
     t_literal_indexes_clause_carries_a_check()
@@ -129,6 +173,9 @@ def main():
     t_maya_nov2_plan_carries_no_check()
     t_word_in_prose_with_attested_thens_carries_no_check()
     t_unparseable_text_carries_no_check()
+    t_retired_covers_clause_carries_no_check()
+    t_prose_keyword_inside_unparsed_then_carries_no_check()
+    t_and_continuation_completeness_clause_carries_a_check()
     print("\nAll plan-completeness tests passed.")
 
 

@@ -241,6 +241,29 @@ def _lint_parsed_clause(
         state.findings.append(LintFinding(step_id, "warn", "value_from_nowhere", detail))
 
 
+def _record_per_item_findings(
+    step,
+    state: _LintState,
+    per_item_counts: dict[str, int],
+    completeness_targets: set[str],
+) -> None:
+    if not state.listing_ids:
+        return
+    aggregate = _per_item_finding(
+        step.id,
+        state.listing_ids[-1],
+        per_item_counts,
+        completeness_targets,
+        task=state.task,
+        step=step,
+    )
+    if aggregate is not None:
+        state.findings.append(aggregate)
+    for target, count in per_item_counts.items():
+        if count >= 2 and target not in completeness_targets:
+            state.per_item_fired.add((step.id, target))
+
+
 def _lint_step(step, state: _LintState) -> None:
     _record_step_inputs(step, state)
     per_item_counts: dict[str, int] = {}
@@ -251,20 +274,7 @@ def _lint_step(step, state: _LintState) -> None:
             _lint_unparsed_clause(step.id, clause, state, per_item_counts)
         else:
             _lint_parsed_clause(step.id, parsed, state, completeness_targets)
-    if state.listing_ids:
-        aggregate = _per_item_finding(
-            step.id,
-            state.listing_ids[-1],
-            per_item_counts,
-            completeness_targets,
-            task=state.task,
-            step=step,
-        )
-        if aggregate is not None:
-            state.findings.append(aggregate)
-        for target, count in per_item_counts.items():
-            if count >= 2 and target not in completeness_targets:
-                state.per_item_fired.add((step.id, target))
+    _record_per_item_findings(step, state, per_item_counts, completeness_targets)
     if _LISTING.search(step.instruction or ""):
         state.listing_ids.append(step.id)
 

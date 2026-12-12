@@ -509,6 +509,63 @@ def t_preserves_extracts_fields_from_task_and_intent():
           str([finding.detail for finding in intent_errors]))
 
 
+def t_preserves_handles_multiple_introducers_modifiers_and_non_field_nouns():
+    later_intro_plan = """Feature: Volunteer roster
+  Scenario: Step 1 - Read sign-up sheets
+    When I read "signup-a.txt" and "signup-b.txt"
+    Then the output shows the sign-up records
+  Scenario: Step 2 - Write roster
+    When I write roster.txt from step 1
+    Then "roster.txt" contains the volunteer roster
+"""
+    later_intro_task = (
+        "Write a file with a summary: each entry gives volunteer, role, and shift."
+    )
+    later_errors = findings_for(later_intro_task, later_intro_plan, "unverified_deliverable")
+    later_clause = '"roster.txt" preserves volunteer, role, and shift from step 1'
+    check("later introducer succeeds when earlier 'with' introducer fails",
+          len(later_errors) == 1
+          and f"Then {later_clause}" in later_errors[0].detail,
+          str([finding.detail for finding in later_errors]))
+
+    trailing_modifier_plan = """Feature: Invoice summary
+  Scenario: Step 1 - Read invoices
+    When I read "inv-1.txt" and "inv-2.txt"
+    Then the output shows the invoices
+  Scenario: Step 2 - Write summary
+    When I write invoices.txt from step 1
+    Then "invoices.txt" contains the invoice summary
+"""
+    trailing_modifier_task = (
+        "Compile invoices.txt: each entry gives name, amount, and due date, "
+        "sorted by date, in chronological order."
+    )
+    modifier_errors = findings_for(trailing_modifier_task, trailing_modifier_plan, "unverified_deliverable")
+    modifier_clause = '"invoices.txt" preserves name, amount, and due date from step 1'
+    check("trailing sort/order phrasing preserves leading fields",
+          len(modifier_errors) == 1
+          and f"Then {modifier_clause}" in modifier_errors[0].detail,
+          str([finding.detail for finding in modifier_errors]))
+
+    mixed_non_field_plan = """Feature: Book list
+  Scenario: Step 1 - Read books
+    When I read "book-1.txt" and "book-2.txt"
+    Then the output shows the book records
+  Scenario: Step 2 - Write book list
+    When I write books.txt from step 1
+    Then "books.txt" contains the book list
+"""
+    mixed_non_field_task = (
+        "Write books.txt: each entry gives title, summary, and author."
+    )
+    mixed_errors = findings_for(mixed_non_field_task, mixed_non_field_plan, "unverified_deliverable")
+    mixed_clause = '"books.txt" preserves title and author from step 1'
+    check("non-field noun in list is skipped instead of dropping valid fields",
+          len(mixed_errors) == 1
+          and f"Then {mixed_clause}" in mixed_errors[0].detail,
+          str([finding.detail for finding in mixed_errors]))
+
+
 def t_filenames_only_constraint_suggests_accounts_for_instead_of_indexes():
     daniel_task = (
         "List what is in this board pack based only on the filenames, with "
@@ -671,6 +728,7 @@ def main():
     t_per_item_unquoted_target_and_multi_mention_suppress()
     t_later_preserves_clause_silences_unverified_deliverable()
     t_preserves_extracts_fields_from_task_and_intent()
+    t_preserves_handles_multiple_introducers_modifiers_and_non_field_nouns()
     t_filenames_only_constraint_suggests_accounts_for_instead_of_indexes()
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()

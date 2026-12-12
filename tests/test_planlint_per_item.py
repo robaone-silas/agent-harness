@@ -225,6 +225,28 @@ def t_per_item_no_listing_step_no_fire():
           f"{[(finding.code, finding.detail) for finding in findings]}")
 
 
+def t_per_item_filenames_only_task_suggests_accounts_for():
+    task = (
+        "Suggest an organization strategy for these documents based only on "
+        "the filenames. Do not read the contents of the files. Write it to org.md."
+    )
+    steps = _steps([
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I write org.md from the filenames in step 1",
+         '"org.md" has one entry for a.txt\n'
+         '"org.md" has one entry for b.txt'),
+    ])
+    findings = planlint.lint_plan(task, steps)
+    hits = _per_item_hits(findings)
+    check("filenames-only per-item plan fires once", len(hits) == 1,
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+    check("filenames-only per-item feedback gives accounts for clause",
+          'Then "org.md" accounts for the files from step 1' in hits[0].detail,
+          hits[0].detail)
+    check("filenames-only per-item feedback does not suggest indexes",
+          "indexes" not in hits[0].detail, hits[0].detail)
+
+
 if __name__ == "__main__":
     for test_fn in [
         t_per_item_clauses_error_with_exact_replacement_clause,
@@ -238,6 +260,7 @@ if __name__ == "__main__":
         t_per_item_has_one_entry_for_each_without_step_ref_no_fire,
         t_single_has_one_entry_clause_no_fire,
         t_per_item_no_listing_step_no_fire,
+        t_per_item_filenames_only_task_suggests_accounts_for,
     ]:
         test_fn()
     print("\nAll per-item planlint tests passed.")

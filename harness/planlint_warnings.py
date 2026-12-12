@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from . import verify as _verify
+from .planlint_fields import _is_filenames_only_task, _preserves_fields_for
 from .planlint_text import (
     LintFinding,
     _ANSWER_ONLY,
@@ -26,20 +27,33 @@ from .planlint_text import (
 )
 
 
+def _listing_clause_to_copy(
+    target: str,
+    listing_id: int,
+    task: str = "",
+    step=None,
+) -> str:
+    if _is_filenames_only_task(task, step):
+        return f'"{target}" accounts for the files from step {listing_id}'
+    return f'"{target}" indexes the files from step {listing_id}'
+
+
 def _build_per_item_finding(
     step_id: int,
     listing_id: int,
     target: str,
     count: int,
+    task: str = "",
+    step=None,
 ) -> LintFinding:
+    exact_clause = _listing_clause_to_copy(target, listing_id, task, step)
     detail = (
         f"Step {step_id}: {count} Then clauses check "
         f'"{target}" one file at a time, but none of them '
         f"matches a verifier, so completeness would be taken "
         f"on trust. Fix only this step: replace those per-item "
         f"clauses with exactly this clause: "
-        f'Then "{target}" indexes the files from step '
-        f"{listing_id}. Keep every other step and clause "
+        f"Then {exact_clause}. Keep every other step and clause "
         f"exactly as written."
     )
     return LintFinding(step_id, "error", "per_item_instead_of_indexes", detail)
@@ -50,11 +64,13 @@ def _per_item_finding(
     listing_id: int,
     per_item_counts: dict,
     completeness_targets: set,
+    task: str = "",
+    step=None,
 ):
     """The issue #5 aggregate near miss, as a retryable ERROR."""
     for target, count in per_item_counts.items():
         if count >= 2 and target not in completeness_targets:
-            return _build_per_item_finding(step_id, listing_id, target, count)
+            return _build_per_item_finding(step_id, listing_id, target, count, task, step)
     return None
 
 
@@ -203,19 +219,22 @@ def _format_step_references(step_ids: list[int]) -> str:
 def _exact_clause_to_copy(
     target: str,
     gather_shape: tuple[list[int], int | None],
+    task: str = "",
+    compile_step=None,
+    read_steps: list | None = None,
 ) -> str:
     named_read_step_ids, listing_step_id = gather_shape
+    if listing_step_id is not None and _is_filenames_only_task(task, compile_step):
+        return _listing_clause_to_copy(target, listing_step_id, task, compile_step)
     if named_read_step_ids:
         source_steps = _format_step_references(named_read_step_ids)
-        return (
-            f'"{target}" preserves customer, item, and status '
-            f"from {source_steps}"
-        )
+        fields = _preserves_fields_for(task, compile_step, read_steps or [])
+        return f'"{target}" preserves {fields} from {source_steps}'
     if listing_step_id is None:
         raise ValueError(
             f'Compile target "{target}" requires a prior gathering step'
         )
-    return f'"{target}" indexes the files from step {listing_step_id}'
+    return _listing_clause_to_copy(target, listing_step_id, task, compile_step)
 
 
 def _unverified_deliverable_finding(
@@ -238,6 +257,7 @@ def _unverified_deliverable_finding(
 def _unverified_deliverable_warnings(
     steps: list,
     per_item_fired: set[tuple[int, str]],
+    task: str = "",
 ) -> list[LintFinding]:
     """The unverifiable-deliverable blocking error (verifiable plans).
 
@@ -248,12 +268,15 @@ def _unverified_deliverable_warnings(
     target, so those pairs are suppressed here and one flaw gets
     one finding."""
     findings: list[LintFinding] = []
+    step_by_id = {step.id: step for step in steps}
     for step, _source_step_id, deliverables in _attested_compile_candidates(steps):
         if any((step.id, deliverable) in per_item_fired for deliverable in deliverables):
             continue
         target = sorted(deliverables)[0]
+        gather_shape = _gather_shape_before(steps, step.id)
+        read_steps = [step_by_id[step_id] for step_id in gather_shape[0] if step_id in step_by_id]
         exact_clause = _exact_clause_to_copy(
-            target, _gather_shape_before(steps, step.id))
+            target, gather_shape, task=task, compile_step=step, read_steps=read_steps)
         findings.append(
             _unverified_deliverable_finding(step.id, target, exact_clause))
     return findings

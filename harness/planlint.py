@@ -166,6 +166,7 @@ class _LintState:
     workspace_set: set[str] | None
     known: set[str]
     whens: list[str]
+    task: str = ""
     findings: list[LintFinding] = field(default_factory=list)
     listing_ids: list[int] = field(default_factory=list)
     generic_listing: bool = False
@@ -251,7 +252,14 @@ def _lint_step(step, state: _LintState) -> None:
         else:
             _lint_parsed_clause(step.id, parsed, state, completeness_targets)
     if state.listing_ids:
-        aggregate = _per_item_finding(step.id, state.listing_ids[-1], per_item_counts, completeness_targets)
+        aggregate = _per_item_finding(
+            step.id,
+            state.listing_ids[-1],
+            per_item_counts,
+            completeness_targets,
+            task=state.task,
+            step=step,
+        )
         if aggregate is not None:
             state.findings.append(aggregate)
         for target, count in per_item_counts.items():
@@ -267,6 +275,7 @@ def lint_plan(task: str, steps: list, workspace_files=None) -> list[LintFinding]
         workspace_set=_workspace_file_set(workspace_files),
         known=set(_mentions(task)),
         whens=[task or ""],
+        task=task or "",
     )
     for step in steps:
         _lint_step(step, state)
@@ -274,7 +283,7 @@ def lint_plan(task: str, steps: list, workspace_files=None) -> list[LintFinding]
     if drift is not None:
         state.findings.append(drift)
     state.findings.extend(_attested_compile_warnings(steps))
-    state.findings.extend(_unverified_deliverable_warnings(steps, state.per_item_fired))
+    state.findings.extend(_unverified_deliverable_warnings(steps, state.per_item_fired, task=state.task))
     state.findings.extend(_plan_narrowing_warnings(task, steps))
     state.findings.extend(_duplicate_deliverable_warnings(steps))
     state.findings.extend(_workspace_warnings(

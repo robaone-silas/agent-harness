@@ -427,6 +427,148 @@ def t_later_preserves_clause_silences_unverified_deliverable():
           str([(finding.step_id, finding.detail) for finding in errors]))
 
 
+def t_preserves_extracts_fields_from_task_and_intent():
+    volunteer_plan = """Feature: Volunteer roster
+  Scenario: Step 1 - Read sign-up sheets
+    When I read "signup-a.txt" and "signup-b.txt"
+    Then the output shows the sign-up records
+  Scenario: Step 2 - Write roster
+    When I write roster.txt with one entry per volunteer from step 1
+    Then "roster.txt" contains the volunteer roster
+"""
+    volunteer_task = (
+        "Make a volunteer roster from the sign-up sheets: each entry gives "
+        "the volunteer, the role, and the shift, but no phone numbers"
+    )
+    volunteer_errors = findings_for(volunteer_task, volunteer_plan, "unverified_deliverable")
+    volunteer_clause = '"roster.txt" preserves volunteer, role, and shift from step 1'
+    check("volunteer task extracts volunteer, role, and shift (excluding phone numbers)",
+          len(volunteer_errors) == 1
+          and f"Then {volunteer_clause}" in volunteer_errors[0].detail
+          and "phone" not in volunteer_errors[0].detail.lower()
+          and verify.parse_then(volunteer_clause) == ("preserves", "roster.txt", None),
+          str([finding.detail for finding in volunteer_errors]))
+
+    appliance_plan = """Feature: Oldest appliance
+  Scenario: Step 1 - Read manuals
+    When I read "dryer-manual.txt" and "fridge-receipt.txt"
+    Then the output shows the appliance years
+  Scenario: Step 2 - Write summary
+    When I write oldest-appliance.txt with the oldest appliance and each year
+    Then "oldest-appliance.txt" contains the summary
+"""
+    appliance_task = (
+        "Which of my appliances is the oldest? Write the answer in a file "
+        "for me, with the year for each appliance."
+    )
+    appliance_errors = findings_for(appliance_task, appliance_plan, "unverified_deliverable")
+    appliance_clause = '"oldest-appliance.txt" preserves year from step 1'
+    check("appliance task extracts year",
+          len(appliance_errors) == 1
+          and f"Then {appliance_clause}" in appliance_errors[0].detail
+          and verify.parse_then(appliance_clause) == ("preserves", "oldest-appliance.txt", None),
+          str([finding.detail for finding in appliance_errors]))
+
+    mileage_plan = """Feature: Fleet mileage
+  Scenario: Step 1 - Read vehicle logs
+    When I read "van-log.txt" and "truck-log.txt"
+    Then the output shows the mileage for each vehicle
+  Scenario: Step 2 - Write report
+    Intent: write the vehicle with the highest mileage and the mileage for each vehicle to a file
+    When I write fleet-mileage.txt with the report
+    Then "fleet-mileage.txt" contains the fleet report
+"""
+    mileage_task = (
+        "Which vehicle in this fleet has the highest mileage? Write the answer "
+        "in a file, with the mileage for each vehicle"
+    )
+    mileage_errors = findings_for(mileage_task, mileage_plan, "unverified_deliverable")
+    mileage_clause = '"fleet-mileage.txt" preserves mileage from step 1'
+    check("fleet mileage task extracts mileage",
+          len(mileage_errors) == 1
+          and f"Then {mileage_clause}" in mileage_errors[0].detail
+          and verify.parse_then(mileage_clause) == ("preserves", "fleet-mileage.txt", None),
+          str([finding.detail for finding in mileage_errors]))
+
+    intent_only_plan = """Feature: Onboarding roster
+  Scenario: Step 1 - Read forms
+    Intent: gather the employee, department, and start date for each person
+    When I read "form-a.txt" and "form-b.txt"
+    Then the output shows the onboarding details
+  Scenario: Step 2 - Write roster
+    When I compile the details into roster.txt
+    Then "roster.txt" contains the onboarding roster
+"""
+    intent_errors = findings_for("Compile the onboarding forms into roster.txt.",
+                                 intent_only_plan, "unverified_deliverable")
+    intent_clause = '"roster.txt" preserves employee, department, and start date from step 1'
+    check("read-step Intent supplies fields when task names none",
+          len(intent_errors) == 1
+          and f"Then {intent_clause}" in intent_errors[0].detail
+          and verify.parse_then(intent_clause) == ("preserves", "roster.txt", None),
+          str([finding.detail for finding in intent_errors]))
+
+
+def t_filenames_only_constraint_suggests_accounts_for_instead_of_indexes():
+    daniel_task = (
+        "List what is in this board pack based only on the filenames, with "
+        "what each document appears to be for. Do not read the contents of "
+        "the files. Write the list to pack-contents.md."
+    )
+    daniel_plan = """Feature: Board Pack Inventory
+  Scenario: Step 1 - List files
+    When I list the files in the current directory
+    Then the output lists appendix-a.pdf and minutes-april.pdf
+  Scenario: Step 2 - Write pack contents
+    Intent: list what is in this board pack based only on the filenames, without reading contents
+    When I write pack-contents.md from the names in step 1
+    Then "pack-contents.md" lists descriptions for all files
+"""
+    daniel_errors = findings_for(daniel_task, daniel_plan, "unverified_deliverable")
+    accounts_clause = '"pack-contents.md" accounts for the files from step 1'
+    check("do-not-read task suggests accounts for instead of indexes",
+          len(daniel_errors) == 1
+          and f"Then {accounts_clause}" in daniel_errors[0].detail
+          and "indexes" not in daniel_errors[0].detail
+          and verify.parse_then(accounts_clause) == ("accounts_for", "pack-contents.md", None),
+          str([finding.detail for finding in daniel_errors]))
+
+    without_reading_task = (
+        "Suggest an organization strategy for these documents without reading "
+        "their contents. Write it to org.md."
+    )
+    org_plan = """Feature: Organization strategy
+  Scenario: Step 1 - List files
+    When I list the files in the folder
+    Then the output lists the documents
+  Scenario: Step 2 - Write strategy
+    When I write org.md from the filenames in step 1
+    Then "org.md" contains the organization strategy
+"""
+    org_errors = findings_for(without_reading_task, org_plan, "unverified_deliverable")
+    check("without-reading task suggests accounts for",
+          len(org_errors) == 1
+          and 'Then "org.md" accounts for the files from step 1' in org_errors[0].detail
+          and "indexes" not in org_errors[0].detail,
+          str([finding.detail for finding in org_errors]))
+
+    intent_constrained_plan = """Feature: Organization strategy
+  Scenario: Step 1 - List files
+    When I list the files in the folder
+    Then the output lists the documents
+  Scenario: Step 2 - Write strategy
+    Intent: organize based only on the filenames, without reading contents
+    When I write org.md from step 1
+    Then "org.md" contains the organization strategy
+"""
+    intent_errors = findings_for("Create org.md for these documents.",
+                                 intent_constrained_plan, "unverified_deliverable")
+    check("compile-step Intent constraint suggests accounts for",
+          len(intent_errors) == 1
+          and 'Then "org.md" accounts for the files from step 1' in intent_errors[0].detail,
+          str([finding.detail for finding in intent_errors]))
+
+
 def _scripted(responses):
     seen_messages = []
 
@@ -528,6 +670,8 @@ def main():
     t_multi_clause_compile_step_scopes_replacement_to_target()
     t_per_item_unquoted_target_and_multi_mention_suppress()
     t_later_preserves_clause_silences_unverified_deliverable()
+    t_preserves_extracts_fields_from_task_and_intent()
+    t_filenames_only_constraint_suggests_accounts_for_instead_of_indexes()
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()
     t_request_plan_still_accepts_other_errors_on_attempt_two()

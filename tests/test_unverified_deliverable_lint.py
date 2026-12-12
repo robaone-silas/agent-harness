@@ -251,13 +251,126 @@ def t_retry_feedback_gives_one_exact_clause_to_copy():
     step3_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
                                 three_step_plan, "unverified_deliverable")
     preserves_clause = ('"summary.md" preserves customer, item, and '
-                        'status from step 1 and step 2')
+                        'status from step 2')
     check("named-record reads win over the listing for the clause form",
           len(step3_errors) == 1
           and f"Then {preserves_clause}" in step3_errors[0].detail
           and verify.parse_then(preserves_clause)
           == ("preserves", "summary.md", None),
           str([finding.detail for finding in step3_errors]))
+
+
+def t_multi_step_reads_preserve_all_read_steps():
+    two_read_plan = """Feature: Work list
+  Scenario: Step 1 - Read repair notes
+    When I read "repair-amp.txt" and "repair-mixer.txt"
+    Then the output shows the repair notes
+  Scenario: Step 2 - Read gear notes
+    When I read "gig-gear.txt"
+    Then the output shows the gear notes
+  Scenario: Step 3 - Write work list
+    When I compile the notes and write work_list.txt
+    Then "work_list.txt" contains the work list
+"""
+    errors = findings_for("Compile work_list.txt.", two_read_plan, "unverified_deliverable")
+    two_clause = '"work_list.txt" preserves customer, item, and status from steps 1 and 2'
+    check("two read steps emit steps 1 and 2",
+          len(errors) == 1 and f"Then {two_clause}" in errors[0].detail
+          and verify.parse_then(two_clause) == ("preserves", "work_list.txt", None)
+          and verify._refs_in(two_clause) == [1, 2],
+          str([finding.detail for finding in errors]))
+
+    five_read_plan = """Feature: House paper inventory
+  Scenario: Step 1 - Read policy
+    When I read "house-insurance-policy.txt"
+    Then I know the policy details
+  Scenario: Step 2 - Read tax bill
+    When I read "property-tax-bill.txt"
+    Then I know the tax details
+  Scenario: Step 3 - Read roof warranty
+    When I read "roof-warranty.txt"
+    Then I know the roof details
+  Scenario: Step 4 - Read furnace receipt
+    When I read "furnace-receipt.txt"
+    Then I know the furnace details
+  Scenario: Step 5 - Read water heater manual
+    When I read "water-heater-manual.txt"
+    Then I know the manual details
+  Scenario: Step 6 - Compile inventory
+    When I compile all details and write house_papers_list.txt
+    Then "house_papers_list.txt" contains the inventory
+"""
+    five_errors = findings_for("Inventory house papers.", five_read_plan, "unverified_deliverable")
+    five_clause = '"house_papers_list.txt" preserves customer, item, and status from steps 1 through 5'
+    check("five read steps keep all intermediate steps via steps 1 through 5",
+          len(five_errors) == 1 and f"Then {five_clause}" in five_errors[0].detail
+          and verify.parse_then(five_clause) == ("preserves", "house_papers_list.txt", None)
+          and verify._refs_in(five_clause) == [1, 2, 3, 4, 5],
+          str([finding.detail for finding in five_errors]))
+
+    list_then_two_reads_plan = """Feature: Multi-step list then reads
+  Scenario: Step 1 - List files
+    When I list the files in the workspace
+    Then the output lists alpha.txt and beta.txt
+  Scenario: Step 2 - Read alpha
+    When I read "alpha.txt"
+    Then the output shows alpha
+  Scenario: Step 3 - Read beta
+    When I read "beta.txt"
+    Then the output shows beta
+  Scenario: Step 4 - Compile summary
+    When I compile the notes and write summary.md
+    Then "summary.md" contains the compiled summary
+"""
+    list_read_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
+                                    list_then_two_reads_plan, "unverified_deliverable")
+    list_read_clause = '"summary.md" preserves customer, item, and status from steps 2 and 3'
+    check("list-then-multi-read points only to the read steps",
+          len(list_read_errors) == 1 and f"Then {list_read_clause}" in list_read_errors[0].detail
+          and verify._refs_in(list_read_clause) == [2, 3],
+          str([finding.detail for finding in list_read_errors]))
+
+    non_contiguous_plan = """Feature: Non-contiguous reads
+  Scenario: Step 1 - Read alpha
+    When I read "alpha.txt"
+    Then the output shows alpha
+  Scenario: Step 2 - Create folder
+    When I create the folder "out"
+    Then "out" exists
+  Scenario: Step 3 - Read beta
+    When I read "beta.txt"
+    Then the output shows beta
+  Scenario: Step 4 - Read gamma
+    When I read "gamma.txt"
+    Then the output shows gamma
+  Scenario: Step 5 - Compile summary
+    When I compile the notes and write out/summary.md
+    Then "out/summary.md" contains the summary
+"""
+    gap_errors = findings_for("Compile summary.", non_contiguous_plan, "unverified_deliverable")
+    gap_clause = '"out/summary.md" preserves customer, item, and status from steps 1, 3, and 4'
+    check("non-contiguous read steps format as Oxford comma list",
+          len(gap_errors) == 1 and f"Then {gap_clause}" in gap_errors[0].detail
+          and verify._refs_in(gap_clause) == [1, 3, 4],
+          str([finding.detail for finding in gap_errors]))
+
+
+def t_multi_clause_compile_step_scopes_replacement_to_target():
+    multi_clause_plan = """Feature: Work list
+  Scenario: Step 1 - Read repair note
+    When I read "repair-amp.txt"
+    Then the output shows the repair note
+  Scenario: Step 2 - Write work list without changing source
+    When I compile the repair note and write work_list.txt
+    Then "work_list.txt" contains the work list
+    Then "repair-amp.txt" remains unchanged
+"""
+    errors = findings_for("Write work_list.txt without changing repair-amp.txt.",
+                          multi_clause_plan, "unverified_deliverable")
+    check("feedback scopes replacement to the target deliverable Then clause(s)",
+          len(errors) == 1
+          and 'replace the Then clause(s) for "work_list.txt"' in errors[0].detail,
+          str([finding.detail for finding in errors]))
 
 
 def t_per_item_unquoted_target_and_multi_mention_suppress():
@@ -411,6 +524,8 @@ def main():
     t_prose_only_step_with_no_gathered_sources_does_not_fire()
     t_per_item_plan_fires_only_the_per_item_error()
     t_retry_feedback_gives_one_exact_clause_to_copy()
+    t_multi_step_reads_preserve_all_read_steps()
+    t_multi_clause_compile_step_scopes_replacement_to_target()
     t_per_item_unquoted_target_and_multi_mention_suppress()
     t_later_preserves_clause_silences_unverified_deliverable()
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()

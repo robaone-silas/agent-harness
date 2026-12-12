@@ -165,51 +165,57 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
 def _gather_shape_before(
     steps: list,
     compile_step_id: int,
-) -> tuple[int | None, int | None, bool]:
+) -> tuple[list[int], int | None]:
     """How the steps before the compile step gathered their sources.
 
-    Returns the first gathering step, the most recent listing step,
-    and whether any step read named source files. The shape picks
-    the one exact clause the feedback tells the model to copy:
-    named-record reads carry labeled fields, so preserves; a bare
-    listing carries filenames, so indexes."""
-    first_gather_step_id: int | None = None
+    Returns every named-read step ID in order and the most recent
+    listing step ID before the compile step. The shape picks the one
+    exact clause the feedback tells the model to copy: named-record
+    reads carry labeled fields, so preserves; a bare listing carries
+    filenames, so indexes."""
+    named_read_step_ids: list[int] = []
     listing_step_id: int | None = None
-    has_named_reads = False
     for step in steps:
         if step.id >= compile_step_id:
             break
-        if _gathers_sources(step) and first_gather_step_id is None:
-            first_gather_step_id = step.id
+        if _reads_named_sources(step):
+            named_read_step_ids.append(step.id)
         if _lists_sources(step):
             listing_step_id = step.id
-        if _reads_named_sources(step):
-            has_named_reads = True
-    return first_gather_step_id, listing_step_id, has_named_reads
+    return named_read_step_ids, listing_step_id
+
+
+def _is_contiguous_range(step_ids: list[int]) -> bool:
+    return len(step_ids) >= 3 and step_ids == list(range(step_ids[0], step_ids[-1] + 1))
+
+
+def _format_step_references(step_ids: list[int]) -> str:
+    if len(step_ids) == 1:
+        return f"step {step_ids[0]}"
+    if len(step_ids) == 2:
+        return f"steps {step_ids[0]} and {step_ids[1]}"
+    if _is_contiguous_range(step_ids):
+        return f"steps {step_ids[0]} through {step_ids[-1]}"
+    leading = ", ".join(str(step_id) for step_id in step_ids[:-1])
+    return f"steps {leading}, and {step_ids[-1]}"
 
 
 def _exact_clause_to_copy(
     target: str,
-    source_step_id: int,
-    gather_shape: tuple[int | None, int | None, bool],
+    gather_shape: tuple[list[int], int | None],
 ) -> str:
-    first_gather_step_id, listing_step_id, has_named_reads = gather_shape
-    if has_named_reads:
-        first_step_id = first_gather_step_id or source_step_id
-        source_steps = (
-            f"step {source_step_id}" if first_step_id == source_step_id
-            else f"step {first_step_id} and step {source_step_id}"
-        )
+    named_read_step_ids, listing_step_id = gather_shape
+    if named_read_step_ids:
+        source_steps = _format_step_references(named_read_step_ids)
         return (
             f'"{target}" preserves customer, item, and status '
             f"from {source_steps}"
         )
-    if listing_step_id is not None:
-        return f'"{target}" indexes the files from step {listing_step_id}'
-    return (
-        f'"{target}" preserves customer, item, and status '
-        f"from step {source_step_id}"
-    )
+    if listing_step_id is None:
+        raise ValueError(
+            f'Compile target "{target}" requires a prior gathering step'
+        )
+    return f'"{target}" indexes the files from step {listing_step_id}'
 
 
 def _unverified_deliverable_finding(
@@ -221,9 +227,10 @@ def _unverified_deliverable_finding(
         f'Step {step_id}: this step produces "{target}" from what '
         f"earlier steps gathered, but every Then clause guarding it "
         f"is on trust, so no machine check verifies what the "
-        f"deliverable keeps. Fix only this step: replace its Then "
-        f"clause with exactly this clause: Then {exact_clause}. "
-        f"Keep every other step and clause exactly as written."
+        f"deliverable keeps. Fix only this step: replace the Then "
+        f'clause(s) for "{target}" with exactly this clause: '
+        f"Then {exact_clause}. Keep every other step and clause "
+        f"exactly as written."
     )
     return LintFinding(step_id, "error", "unverified_deliverable", detail)
 
@@ -241,12 +248,12 @@ def _unverified_deliverable_warnings(
     target, so those pairs are suppressed here and one flaw gets
     one finding."""
     findings: list[LintFinding] = []
-    for step, source_step_id, deliverables in _attested_compile_candidates(steps):
+    for step, _source_step_id, deliverables in _attested_compile_candidates(steps):
         if any((step.id, deliverable) in per_item_fired for deliverable in deliverables):
             continue
         target = sorted(deliverables)[0]
         exact_clause = _exact_clause_to_copy(
-            target, source_step_id, _gather_shape_before(steps, step.id))
+            target, _gather_shape_before(steps, step.id))
         findings.append(
             _unverified_deliverable_finding(step.id, target, exact_clause))
     return findings

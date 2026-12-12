@@ -115,6 +115,33 @@ def _attested_deliverables(step, checked_targets: set[str]) -> set[str]:
     return {candidate for candidate in candidates if candidate not in checked_targets}
 
 
+def _step_attested_deliverables(
+    step,
+    source_step_id: int | None,
+    checked_targets: set[str],
+) -> set[str]:
+    when = step.instruction or ""
+    if source_step_id is None or not _PRODUCE_VERB.search(when):
+        return set()
+    clauses = _then_clauses(step)
+    if not clauses or not all(_verify.parse_then(clause) is None for clause in clauses):
+        return set()
+    return _attested_deliverables(step, checked_targets)
+
+
+def _attested_compile_candidates(steps: list) -> list[tuple[object, int, set[str]]]:
+    checked_targets = _content_checked_targets(steps)
+    candidates: list[tuple[object, int, set[str]]] = []
+    source_step_id: int | None = None
+    for step in steps:
+        deliverables = _step_attested_deliverables(step, source_step_id, checked_targets)
+        if deliverables and source_step_id is not None:
+            candidates.append((step, source_step_id, deliverables))
+        if _gathers_sources(step):
+            source_step_id = step.id
+    return candidates
+
+
 def _attested_compile_finding(step_id: int, target: str) -> LintFinding:
     detail = (
         f'Step {step_id}: this step compiles "{target}" '
@@ -131,34 +158,55 @@ def _attested_compile_finding(step_id: int, target: str) -> LintFinding:
     return LintFinding(step_id, "warn", "attested_compile", detail)
 
 
-def _maybe_attested_compile_finding(
-    step,
-    gathered_sources: bool,
-    checked_targets: set[str],
-) -> LintFinding | None:
-    when = step.instruction or ""
-    if not (gathered_sources and _PRODUCE_VERB.search(when)):
-        return None
-    clauses = _then_clauses(step)
-    if not clauses or not all(_verify.parse_then(clause) is None for clause in clauses):
-        return None
-    deliverables = _attested_deliverables(step, checked_targets)
-    if not deliverables:
-        return None
-    return _attested_compile_finding(step.id, sorted(deliverables)[0])
-
-
 def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     """The read-then-compile trust warning (issue #37)."""
-    checked_targets = _content_checked_targets(steps)
+    return [
+        _attested_compile_finding(step.id, sorted(deliverables)[0])
+        for step, _source_step_id, deliverables in _attested_compile_candidates(steps)
+    ]
+
+
+def _unverified_deliverable_finding(
+    step_id: int,
+    source_step_id: int,
+    target: str,
+) -> LintFinding:
+    detail = (
+        f'Step {step_id}: this step produces "{target}" from what '
+        f"earlier steps gathered, but every Then clause guarding it "
+        f"is on trust, so no machine check verifies what the "
+        f'deliverable keeps. Give the step a checkable clause: '
+        f'"{target}" accounts for the files from step {source_step_id} '
+        f"if the step works from the filenames alone; "
+        f'"{target}" indexes the files from step {source_step_id} if the '
+        f"entries are generic filename and description entries; "
+        f'"{target}" contains "<value>" or "{target}" contains exactly '
+        f'"<value>" when the task names an exact value the deliverable '
+        f'must keep; or "{target}" preserves <fields> from step '
+        f"{source_step_id} when fields must carry over from the "
+        f"source records."
+    )
+    return LintFinding(step_id, "error", "unverified_deliverable", detail)
+
+
+def _unverified_deliverable_warnings(
+    steps: list,
+    per_item_fired: set[tuple[int, str]],
+) -> list[LintFinding]:
+    """The unverifiable-deliverable blocking error (verifiable plans).
+
+    Same shape as the attested-compile warning, promoted to ERROR:
+    a step that produces a deliverable from what earlier steps
+    gathered, with every Then clause on trust. The per-item error
+    already names the flaw when it fires for the same step and
+    target, so those pairs are suppressed here and one flaw gets
+    one finding."""
     findings: list[LintFinding] = []
-    gathered_sources = False
-    for step in steps:
-        finding = _maybe_attested_compile_finding(step, gathered_sources, checked_targets)
-        if finding is not None:
-            findings.append(finding)
-        if _gathers_sources(step):
-            gathered_sources = True
+    for step, source_step_id, deliverables in _attested_compile_candidates(steps):
+        if any((step.id, deliverable) in per_item_fired for deliverable in deliverables):
+            continue
+        target = sorted(deliverables)[0]
+        findings.append(_unverified_deliverable_finding(step.id, source_step_id, target))
     return findings
 
 

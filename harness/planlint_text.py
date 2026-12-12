@@ -76,6 +76,7 @@ _CONTENT_CHECKS = {
     "has_lines",
     "indexes",
     "accounts_for",
+    "preserves",
 }
 _EXHAUSTIVE_SCOPE = re.compile(
     r"\b(?:for\s+each|each|every|all)\s+([a-z_-]+)",

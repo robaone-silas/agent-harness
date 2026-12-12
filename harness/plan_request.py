@@ -116,6 +116,15 @@ def _attach_lint(task: str, steps: list[PlanStep], config: Config) -> list:
     return [finding for finding in findings if finding.level == "error"]
 
 
+def _unverified_rejection(findings: list) -> str:
+    """The rejection message for a plan that still carries an
+    unverified-deliverable error on the final attempt: it names the
+    step and deliverable, so the caller knows the plan failed on
+    verifiability, not on grammar."""
+    details = "; ".join(finding.detail for finding in findings)
+    return "plan rejected: " + details
+
+
 def request_plan(task: str, tool_names: list[str], chat_fn, config: Config,
                  discovery: str = ""
                  ) -> tuple[str | None, list[PlanStep] | str]:
@@ -124,6 +133,9 @@ def request_plan(task: str, tool_names: list[str], chat_fn, config: Config,
     Two validations run per proposal: structural (Gherkin parse) then design
     (deterministic plan lint). Either can trigger the one retry; findings are
     attached to the returned steps as s.lint for the approval display.
+    A plan that still carries an unverified_deliverable error on the
+    second attempt is rejected outright, so a plan whose deliverables
+    rest entirely on trust never reaches approval or auto-execution.
     Returns (gherkin_text, steps) or (None, error_string)."""
     matched_plan = plan_history.best_match(config.workspace, task)
     matched_plan_text = matched_plan[1]
@@ -147,6 +159,10 @@ def request_plan(task: str, tool_names: list[str], chat_fn, config: Config,
             steps = to_plan_steps(plan)
             error_findings = _attach_lint(task, steps, config)
             if not error_findings or attempt == 2:
+                blocking = [finding for finding in error_findings
+                            if finding.code == "unverified_deliverable"]
+                if blocking:
+                    return None, _unverified_rejection(blocking)
                 return content, steps
             last_problem = "; ".join(finding.detail for finding in error_findings)
             feedback = ("That plan has design flaws: " + last_problem

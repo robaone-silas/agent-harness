@@ -66,6 +66,22 @@ Checks:
                      and indexes cannot express per-record
                      field preservation). The warning makes the trust
                      visible at approval; it never blocks.
+  unverified_deliverable (ERROR): the same shape as
+                     attested_compile, promoted to a blocking error:
+                     a step produces a deliverable from what earlier
+                     steps gathered and every Then clause guarding it
+                     is on trust, so no machine check verifies what
+                     the deliverable keeps (field, verifiable plans:
+                     Maya's docs-index plan with a single aggregate
+                     count clause, and Priya's audit-index plan the
+                     same way, both rejected by the daily runner's
+                     review while the harness accepted them). The
+                     error triggers one planner retry with feedback
+                     naming the clause form to use, and a plan that
+                     still carries it on the second attempt is
+                     rejected outright. Suppressed when the
+                     per-item error already names the same step and
+                     target, so one flaw gets one finding.
   plan_narrowing     (WARN): a step compiles a deliverable where the
                      task or step Intent promises details for each/every
                      item (field, issue #37: Tomas's oldest appliance
@@ -140,6 +156,7 @@ from .planlint_warnings import (  # noqa: F401
     _step_narrows_intent,
     _step_narrows_task_scope,
     _unaccounted_file_warnings,
+    _unverified_deliverable_warnings,
     _workspace_warnings,
 )
 
@@ -154,6 +171,7 @@ class _LintState:
     generic_listing: bool = False
     indexes_any: bool = False
     output_files: set[str] = field(default_factory=set)
+    per_item_fired: set[tuple[int, str]] = field(default_factory=set)
 
 
 def _record_step_inputs(step, state: _LintState) -> None:
@@ -236,6 +254,9 @@ def _lint_step(step, state: _LintState) -> None:
         aggregate = _per_item_finding(step.id, state.listing_ids[-1], per_item_counts, completeness_targets)
         if aggregate is not None:
             state.findings.append(aggregate)
+        for target, count in per_item_counts.items():
+            if count >= 2 and target not in completeness_targets:
+                state.per_item_fired.add((step.id, target))
     if _LISTING.search(step.instruction or ""):
         state.listing_ids.append(step.id)
 
@@ -253,6 +274,7 @@ def lint_plan(task: str, steps: list, workspace_files=None) -> list[LintFinding]
     if drift is not None:
         state.findings.append(drift)
     state.findings.extend(_attested_compile_warnings(steps))
+    state.findings.extend(_unverified_deliverable_warnings(steps, state.per_item_fired))
     state.findings.extend(_plan_narrowing_warnings(task, steps))
     state.findings.extend(_duplicate_deliverable_warnings(steps))
     state.findings.extend(_workspace_warnings(

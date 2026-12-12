@@ -20,6 +20,17 @@ trust. The error triggers the one planner retry with feedback naming
 the clause form to use, and a plan that still carries it on attempt 2
 is rejected instead of accepted.
 
+Field evidence, Dec 12, 2026: the first feedback wording offered a
+menu of four clause forms with conditionals, and the model repaired
+0 of 9 Marcus parts-order plans under it (8 rejected on attempt 2,
+1 accepted with a vacuous preserves clause). Replacing the menu with
+one exact clause to copy, chosen by how the sources were gathered,
+produced 7 proper plans in 9 trials. Listing-shaped gathers get an
+indexes clause; named-record reads get a preserves clause naming
+the record fields the planner prompt teaches. The feedback tells
+the model to fix only the compile step and keep every other step
+and clause exactly as written.
+
 Run: python3 tests/test_unverified_deliverable_lint.py
 """
 import shutil
@@ -129,10 +140,14 @@ def t_maya_single_clause_plan_is_an_error():
           errors[0].level == "error", errors[0].level)
     check("the error names the deliverable",
           "docs-index.md" in errors[0].detail, errors[0].detail)
-    check("the feedback names the accounts_for form",
-          "accounts for" in errors[0].detail, errors[0].detail)
-    check("the feedback names the indexes form",
-          "indexes" in errors[0].detail, errors[0].detail)
+    check("the feedback gives one exact indexes clause to copy",
+          'Then "docs-index.md" indexes the files from step 1'
+          in errors[0].detail, errors[0].detail)
+    check("the feedback offers no menu of clause forms",
+          "accounts for" not in errors[0].detail
+          and "preserves" not in errors[0].detail, errors[0].detail)
+    check("the feedback scopes the fix to this step",
+          "Fix only this step" in errors[0].detail, errors[0].detail)
 
 
 def t_priya_single_count_clause_plan_is_an_error():
@@ -153,6 +168,9 @@ def t_compile_step_with_all_attested_thens_is_an_error():
           str([(finding.step_id, finding.code) for finding in errors]))
     check("the error names compiled-list.txt",
           "compiled-list.txt" in errors[0].detail, errors[0].detail)
+    check("named-record reads get one exact preserves clause to copy",
+          'Then "compiled-list.txt" preserves customer, item, and '
+          'status from step 1' in errors[0].detail, errors[0].detail)
 
 
 def t_machine_checked_compile_does_not_fire():
@@ -206,34 +224,18 @@ def t_per_item_plan_fires_only_the_per_item_error():
           str([(finding.step_id, finding.code) for finding in per_item]))
 
 
-def t_retry_feedback_names_concrete_step_and_parseable_clauses():
+def t_retry_feedback_gives_one_exact_clause_to_copy():
     errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
     detail = errors[0].detail
-    accounts_clause = '"docs-index.md" accounts for the files from step 1'
     indexes_clause = '"docs-index.md" indexes the files from step 1'
-    contains_clause = '"docs-index.md" contains "<value>"'
-    contains_exact_clause = '"docs-index.md" contains exactly "<value>"'
-    preserves_clause = '"docs-index.md" preserves <fields> from step 1'
-    check("feedback includes step-numbered accounts_for",
-          accounts_clause in detail
-          and verify.parse_then(accounts_clause) == ("accounts_for", "docs-index.md", None),
+    check("listing-shaped gather gets the exact indexes clause",
+          f"Then {indexes_clause}" in detail
+          and verify.parse_then(indexes_clause)
+          == ("indexes", "docs-index.md", None),
           detail)
-    check("feedback includes step-numbered indexes",
-          indexes_clause in detail
-          and verify.parse_then(indexes_clause) == ("indexes", "docs-index.md", None),
-          detail)
-    check("feedback includes parseable contains",
-          contains_clause in detail
-          and verify.parse_then(contains_clause) == ("contains", "docs-index.md", "<value>"),
-          detail)
-    check("feedback includes parseable contains_exactly",
-          contains_exact_clause in detail
-          and verify.parse_then(contains_exact_clause) == ("contains_exactly", "docs-index.md", "<value>"),
-          detail)
-    check("feedback includes step-numbered preserves",
-          preserves_clause in detail
-          and verify.parse_then('"docs-index.md" preserves title from step 1') == ("preserves", "docs-index.md", None),
-          detail)
+    check("feedback keeps every other step untouched",
+          "Keep every other step and clause exactly as written"
+          in detail, detail)
 
     three_step_plan = """Feature: Multi-step gather then compile
   Scenario: Step 1 - List files
@@ -248,11 +250,13 @@ def t_retry_feedback_names_concrete_step_and_parseable_clauses():
 """
     step3_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
                                 three_step_plan, "unverified_deliverable")
-    check("feedback points to the most recent gathering step",
+    preserves_clause = ('"summary.md" preserves customer, item, and '
+                        'status from step 1 and step 2')
+    check("named-record reads win over the listing for the clause form",
           len(step3_errors) == 1
-          and '"summary.md" indexes the files from step 2' in step3_errors[0].detail
-          and '"summary.md" accounts for the files from step 2' in step3_errors[0].detail
-          and 'from step 2' in step3_errors[0].detail,
+          and f"Then {preserves_clause}" in step3_errors[0].detail
+          and verify.parse_then(preserves_clause)
+          == ("preserves", "summary.md", None),
           str([finding.detail for finding in step3_errors]))
 
 
@@ -339,9 +343,9 @@ def t_request_plan_rejects_the_flawed_plan_on_attempt_two():
         check("the model was asked twice", len(seen_messages) == 2,
               str(len(seen_messages)))
         retry_feedback = seen_messages[1][-1]["content"]
-        check("the retry feedback names the clause form",
-              "accounts for" in retry_feedback
-              or "indexes" in retry_feedback, retry_feedback[:400])
+        check("the retry feedback gives the exact clause to copy",
+              'Then "docs-index.md" indexes the files from step 1'
+              in retry_feedback, retry_feedback[:400])
     finally:
         shutil.rmtree(workspace)
 
@@ -406,7 +410,7 @@ def main():
     t_machine_checked_compile_does_not_fire()
     t_prose_only_step_with_no_gathered_sources_does_not_fire()
     t_per_item_plan_fires_only_the_per_item_error()
-    t_retry_feedback_names_concrete_step_and_parseable_clauses()
+    t_retry_feedback_gives_one_exact_clause_to_copy()
     t_per_item_unquoted_target_and_multi_mention_suppress()
     t_later_preserves_clause_silences_unverified_deliverable()
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()

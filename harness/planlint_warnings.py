@@ -17,8 +17,10 @@ from .planlint_text import (
     _SPEC_STEMS,
     _gathers_sources,
     _is_deliverable_clause,
+    _lists_sources,
     _mentions,
     _plan_text,
+    _reads_named_sources,
     _then_clauses,
     _then_targets,
 )
@@ -34,17 +36,11 @@ def _build_per_item_finding(
         f"Step {step_id}: {count} Then clauses check "
         f'"{target}" one file at a time, but none of them '
         f"matches a verifier, so completeness would be taken "
-        f"on trust. Replace those per-item clauses with one "
-        f"clause that answers for the whole listing: "
-        f'"{target}" accounts for the files from step '
-        f"{listing_id} if the step works from the filenames "
-        f'alone; "{target}" indexes the files from step '
-        f"{listing_id} if the entries are generic filename "
-        f"and description entries; or, if each entry must "
-        f"carry specific content from the files (a title, a "
-        f"summary of its argument, a measured value), one "
-        f"prose Then stating that contract for every file "
-        f"from step {listing_id}."
+        f"on trust. Fix only this step: replace those per-item "
+        f"clauses with exactly this clause: "
+        f'Then "{target}" indexes the files from step '
+        f"{listing_id}. Keep every other step and clause "
+        f"exactly as written."
     )
     return LintFinding(step_id, "error", "per_item_instead_of_indexes", detail)
 
@@ -166,25 +162,68 @@ def _attested_compile_warnings(steps: list) -> list[LintFinding]:
     ]
 
 
+def _gather_shape_before(
+    steps: list,
+    compile_step_id: int,
+) -> tuple[int | None, int | None, bool]:
+    """How the steps before the compile step gathered their sources.
+
+    Returns the first gathering step, the most recent listing step,
+    and whether any step read named source files. The shape picks
+    the one exact clause the feedback tells the model to copy:
+    named-record reads carry labeled fields, so preserves; a bare
+    listing carries filenames, so indexes."""
+    first_gather_step_id: int | None = None
+    listing_step_id: int | None = None
+    has_named_reads = False
+    for step in steps:
+        if step.id >= compile_step_id:
+            break
+        if _gathers_sources(step) and first_gather_step_id is None:
+            first_gather_step_id = step.id
+        if _lists_sources(step):
+            listing_step_id = step.id
+        if _reads_named_sources(step):
+            has_named_reads = True
+    return first_gather_step_id, listing_step_id, has_named_reads
+
+
+def _exact_clause_to_copy(
+    target: str,
+    source_step_id: int,
+    gather_shape: tuple[int | None, int | None, bool],
+) -> str:
+    first_gather_step_id, listing_step_id, has_named_reads = gather_shape
+    if has_named_reads:
+        first_step_id = first_gather_step_id or source_step_id
+        source_steps = (
+            f"step {source_step_id}" if first_step_id == source_step_id
+            else f"step {first_step_id} and step {source_step_id}"
+        )
+        return (
+            f'"{target}" preserves customer, item, and status '
+            f"from {source_steps}"
+        )
+    if listing_step_id is not None:
+        return f'"{target}" indexes the files from step {listing_step_id}'
+    return (
+        f'"{target}" preserves customer, item, and status '
+        f"from step {source_step_id}"
+    )
+
+
 def _unverified_deliverable_finding(
     step_id: int,
-    source_step_id: int,
     target: str,
+    exact_clause: str,
 ) -> LintFinding:
     detail = (
         f'Step {step_id}: this step produces "{target}" from what '
         f"earlier steps gathered, but every Then clause guarding it "
         f"is on trust, so no machine check verifies what the "
-        f'deliverable keeps. Give the step a checkable clause: '
-        f'"{target}" accounts for the files from step {source_step_id} '
-        f"if the step works from the filenames alone; "
-        f'"{target}" indexes the files from step {source_step_id} if the '
-        f"entries are generic filename and description entries; "
-        f'"{target}" contains "<value>" or "{target}" contains exactly '
-        f'"<value>" when the task names an exact value the deliverable '
-        f'must keep; or "{target}" preserves <fields> from step '
-        f"{source_step_id} when fields must carry over from the "
-        f"source records."
+        f"deliverable keeps. Fix only this step: replace its Then "
+        f"clause with exactly this clause: Then {exact_clause}. "
+        f"Keep every other step and clause exactly as written."
     )
     return LintFinding(step_id, "error", "unverified_deliverable", detail)
 
@@ -206,7 +245,10 @@ def _unverified_deliverable_warnings(
         if any((step.id, deliverable) in per_item_fired for deliverable in deliverables):
             continue
         target = sorted(deliverables)[0]
-        findings.append(_unverified_deliverable_finding(step.id, source_step_id, target))
+        exact_clause = _exact_clause_to_copy(
+            target, source_step_id, _gather_shape_before(steps, step.id))
+        findings.append(
+            _unverified_deliverable_finding(step.id, target, exact_clause))
     return findings
 
 

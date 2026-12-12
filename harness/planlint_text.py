@@ -169,11 +169,20 @@ def _per_item_target(clause: str) -> str | None:
     return None
 
 
+def _reads_named_sources(step) -> bool:
+    """A step that reads named source files into the run."""
+    when = step.instruction or ""
+    return bool(_READ_VERB.search(when) and _mentions(when))
+
+
+def _lists_sources(step) -> bool:
+    """A step that lists the workspace without naming source files."""
+    return bool(_GENERIC_LISTING.search(step.instruction or ""))
+
+
 def _gathers_sources(step) -> bool:
     """A step that reads source material into the run."""
-    when = step.instruction or ""
-    has_named_read = bool(_READ_VERB.search(when) and _mentions(when))
-    return has_named_read or bool(_GENERIC_LISTING.search(when))
+    return _reads_named_sources(step) or _lists_sources(step)
 
 
 def _then_clauses(step) -> list[str]:

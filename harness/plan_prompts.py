@@ -89,6 +89,17 @@ Feature: Archive meeting notes
     When I run: mv notes-2025-03.txt archive/
     Then "archive/notes-2025-03.txt" exists
 
+Task: Suggest an organization strategy for these documents based only on the filenames. Do not read the contents of the files.
+Feature: Document organization strategy
+  Scenario: Step 1 - List the documents
+    Intent: know every document filename without reading file contents
+    When I list the files in the folder
+    Then the output lists the document files
+  Scenario: Step 2 - Write the strategy
+    Intent: suggest an organization strategy based only on the filenames, without reading contents
+    When I write organization-strategy.md from the filenames in step 1
+    Then "organization-strategy.md" accounts for the files from step 1
+
 Task: Make a reading guide to the articles in this folder: each entry gives the article's title and a one-sentence summary of its argument
 Feature: Reading guide
   Scenario: Step 1 - List the articles
@@ -98,7 +109,8 @@ Feature: Reading guide
   Scenario: Step 2 - Write the guide
     Intent: each entry gives the article's title and a one-sentence summary of its argument, not the article text
     When I read each article from step 1 and write guide.md with one entry per article
-    Then "guide.md" has one entry for each article from step 1, and each entry gives the article's title and a one-sentence summary of its argument
+    Then "guide.md" accounts for the files from step 1
+    And "guide.md" has one entry for each article from step 1, and each entry gives the article's title and a one-sentence summary of its argument
 
 Task: Build a catalog of the songs in this folder, one entry per song with its length
 Feature: Song catalog
@@ -115,7 +127,8 @@ Feature: Song catalog
   Scenario: Step 4 - Write the catalog
     Intent: one entry per song with its length, covering every song from step 1
     When I write catalog.md with one entry per song from the notes in steps 2 and 3
-    Then "catalog.md" has one entry for each song from step 1, with its length as noted in steps 2 and 3
+    Then "catalog.md" accounts for the files from step 1
+    And "catalog.md" has one entry for each song from step 1, with its length as noted in steps 2 and 3
 
 Task: Make a volunteer roster from the sign-up sheets: each entry gives the volunteer, the role, and the shift, but no phone numbers
 Feature: Volunteer roster
@@ -146,7 +159,8 @@ Feature: Seed packet inventory
   Scenario: Step 2 - Write the inventory
     Intent: each entry names the plant and what it is for, in a file the user can keep
     When I read each packet file from step 1 and write seed-inventory.txt with the plant name and its purpose
-    Then "seed-inventory.txt" has one entry for each packet from step 1, naming the plant and what it is for
+    Then "seed-inventory.txt" accounts for the files from step 1
+    And "seed-inventory.txt" has one entry for each packet from step 1, naming the plant and what it is for
 
 Task: Which vehicle in this fleet has the highest mileage? Write the answer in a file, with the mileage for each vehicle
 Feature: Fleet vehicle mileage
@@ -161,7 +175,8 @@ Feature: Fleet vehicle mileage
   Scenario: Step 3 - Write the report
     Intent: write the vehicle with the highest mileage and the mileage for each vehicle to a file
     When I write "fleet-mileage.txt" naming the highest mileage vehicle and listing the mileage for each vehicle from step 1
-    Then "fleet-mileage.txt" contains the highest mileage vehicle and the mileage for each vehicle
+    Then "fleet-mileage.txt" preserves mileage from step 1
+    And "fleet-mileage.txt" contains the highest mileage vehicle and the mileage for each vehicle
 
 In the catalog example, note the shape: the per-item steps only gather,
 and the final step still answers for every song from step 1 in a
@@ -234,31 +249,34 @@ Rules:
   in code after each step, and only falls back to trust for other phrasings.
 - When a step writes about a listing from the filenames ALONE, without
   reading the files' contents (a strategy, triage, or sorting plan,
-  often because the task forbids reading contents), write its Then as
+  especially when the task forbids reading contents such as "do not
+  read" or "based only on the filenames"), write its Then as
   `"out.txt" accounts for the files from step N` (N = the listing
-  step). The check is strict: every filename from the listing must
-  appear in the document, so no file can be silently skipped.
+  step), never `indexes`. The check is strict: every filename from the
+  listing must appear in the document, so no file can be silently
+  skipped, and file contents are never read.
 - When a step's whole job is to read every file from an earlier listing
   step and compile an index, inventory, or catalog with a short
-  description of each file, write its Then as
-  `"out.txt" indexes the files from step N`. For an
+  description of each file (and reading contents is allowed), write its
+  Then as `"out.txt" indexes the files from step N`. For an
   `indexes` step the harness builds that file itself: it reads each
   listed file, gets a one-line description of each, and writes the
   target with one entry per file, so no file can be omitted. Those
   descriptions are the harness's own generic one-liners. When each
   entry must carry specific content from the files (a title, a
-  summary of its argument, a measured length), a generic description
-  cannot promise it: keep the writing with the step itself and state
-  that contract in a prose Then instead, as the reading guide
-  example does.
+  summary of its argument, a measured length), keep the writing with
+  the step itself: pair `"out.txt" accounts for the files from step N`
+  with a prose Then stating that content contract, as the reading
+  guide example does.
 - When a step compiles records that earlier steps READ (not listed)
   into a deliverable, and the fields each record must contribute
-  matter (the task names them: a customer, an item, a status), write
-  its Then as `"out.txt" preserves customer, item, and status from
-  step N` (or `from steps N and M`). The harness harvests those
-  fields' values from the source steps' records and checks every
-  value survived into the deliverable. A generic prose clause is
-  taken on trust and cannot catch a compilation that drops a field.
+  matter, name the task's actual fields in a preserves clause, such as
+  `"out.txt" preserves volunteer, role, and shift from step N` or
+  `"out.txt" preserves customer, item, and status from steps N and M`.
+  The harness harvests those fields' values from the source steps'
+  records and checks every value survived into the deliverable. A
+  generic prose clause is taken on trust and cannot catch a
+  compilation that drops a field.
 - When a deliverable must NOT carry something the earlier steps read
   (prices, internal notes, the contents of a specific file), write
   its Then as `"out.txt" excludes prices from step N` or

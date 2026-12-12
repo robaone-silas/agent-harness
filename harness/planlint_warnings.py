@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import re
 
-from . import verify as _verify
+from .planlint_compile import (  # noqa: F401
+    _attested_compile_warnings,
+    _exact_clause_to_copy,
+    _gather_shape_before,
+    _unverified_deliverable_warnings,
+)
+from .planlint_fields import _listing_clause_to_copy
 from .planlint_text import (
     LintFinding,
     _ANSWER_ONLY,
-    _CONTENT_CHECKS,
     _DELIVERABLE_TASK,
     _EXHAUSTIVE_SCOPE,
     _EXHAUSTIVE_TASK,
@@ -16,10 +21,8 @@ from .planlint_text import (
     _RETAINS_SCOPE,
     _SPEC_STEMS,
     _gathers_sources,
-    _is_deliverable_clause,
     _mentions,
     _plan_text,
-    _then_clauses,
     _then_targets,
 )
 
@@ -29,22 +32,18 @@ def _build_per_item_finding(
     listing_id: int,
     target: str,
     count: int,
+    task: str = "",
+    step=None,
 ) -> LintFinding:
+    exact_clause = _listing_clause_to_copy(target, listing_id, task, step)
     detail = (
         f"Step {step_id}: {count} Then clauses check "
         f'"{target}" one file at a time, but none of them '
         f"matches a verifier, so completeness would be taken "
-        f"on trust. Replace those per-item clauses with one "
-        f"clause that answers for the whole listing: "
-        f'"{target}" accounts for the files from step '
-        f"{listing_id} if the step works from the filenames "
-        f'alone; "{target}" indexes the files from step '
-        f"{listing_id} if the entries are generic filename "
-        f"and description entries; or, if each entry must "
-        f"carry specific content from the files (a title, a "
-        f"summary of its argument, a measured value), one "
-        f"prose Then stating that contract for every file "
-        f"from step {listing_id}."
+        f"on trust. Fix only this step: replace those per-item "
+        f"clauses with exactly this clause: "
+        f"Then {exact_clause}. Keep every other step and clause "
+        f"exactly as written."
     )
     return LintFinding(step_id, "error", "per_item_instead_of_indexes", detail)
 
@@ -54,11 +53,13 @@ def _per_item_finding(
     listing_id: int,
     per_item_counts: dict,
     completeness_targets: set,
+    task: str = "",
+    step=None,
 ):
     """The issue #5 aggregate near miss, as a retryable ERROR."""
     for target, count in per_item_counts.items():
         if count >= 2 and target not in completeness_targets:
-            return _build_per_item_finding(step_id, listing_id, target, count)
+            return _build_per_item_finding(step_id, listing_id, target, count, task, step)
     return None
 
 
@@ -80,134 +81,6 @@ def _intent_drift(task: str, steps: list) -> LintFinding | None:
         f"have been lost in decomposition."
     )
     return LintFinding(steps[-1].id, "warn", "intent_drift", detail)
-
-
-def _step_content_checked_targets(step) -> set[str]:
-    targets: set[str] = set()
-    for clause in _then_clauses(step):
-        parsed = _verify.parse_then(clause)
-        if parsed and parsed[0] in _CONTENT_CHECKS and parsed[1]:
-            targets.add(parsed[1])
-    return targets
-
-
-def _content_checked_targets(steps: list) -> set[str]:
-    checked_targets: set[str] = set()
-    for step in steps:
-        checked_targets |= _step_content_checked_targets(step)
-    return checked_targets
-
-
-def _done_when_mentions(step) -> set[str]:
-    mentions: set[str] = set()
-    for clause in _then_clauses(step):
-        if _is_deliverable_clause(clause):
-            mentions |= _mentions(clause)
-    return mentions
-
-
-def _attested_deliverables(step, checked_targets: set[str]) -> set[str]:
-    candidates = (
-        _then_targets(step)
-        or _done_when_mentions(step)
-        or _mentions(step.instruction or "")
-    )
-    return {candidate for candidate in candidates if candidate not in checked_targets}
-
-
-def _step_attested_deliverables(
-    step,
-    source_step_id: int | None,
-    checked_targets: set[str],
-) -> set[str]:
-    when = step.instruction or ""
-    if source_step_id is None or not _PRODUCE_VERB.search(when):
-        return set()
-    clauses = _then_clauses(step)
-    if not clauses or not all(_verify.parse_then(clause) is None for clause in clauses):
-        return set()
-    return _attested_deliverables(step, checked_targets)
-
-
-def _attested_compile_candidates(steps: list) -> list[tuple[object, int, set[str]]]:
-    checked_targets = _content_checked_targets(steps)
-    candidates: list[tuple[object, int, set[str]]] = []
-    source_step_id: int | None = None
-    for step in steps:
-        deliverables = _step_attested_deliverables(step, source_step_id, checked_targets)
-        if deliverables and source_step_id is not None:
-            candidates.append((step, source_step_id, deliverables))
-        if _gathers_sources(step):
-            source_step_id = step.id
-    return candidates
-
-
-def _attested_compile_finding(step_id: int, target: str) -> LintFinding:
-    detail = (
-        f'Step {step_id}: this step compiles "{target}" '
-        f"from what earlier steps read, but every Then "
-        f"clause guarding it is on trust, so nothing "
-        f"checks that the compiled file keeps what those "
-        f"steps gathered (the details and fields in the "
-        f"source records). The completeness of "
-        f'"{target}" rests entirely on the model\'s '
-        f"word; approve knowing that, or ask for a "
-        f"machine-checkable clause where the content is "
-        f"known ahead of time."
-    )
-    return LintFinding(step_id, "warn", "attested_compile", detail)
-
-
-def _attested_compile_warnings(steps: list) -> list[LintFinding]:
-    """The read-then-compile trust warning (issue #37)."""
-    return [
-        _attested_compile_finding(step.id, sorted(deliverables)[0])
-        for step, _source_step_id, deliverables in _attested_compile_candidates(steps)
-    ]
-
-
-def _unverified_deliverable_finding(
-    step_id: int,
-    source_step_id: int,
-    target: str,
-) -> LintFinding:
-    detail = (
-        f'Step {step_id}: this step produces "{target}" from what '
-        f"earlier steps gathered, but every Then clause guarding it "
-        f"is on trust, so no machine check verifies what the "
-        f'deliverable keeps. Give the step a checkable clause: '
-        f'"{target}" accounts for the files from step {source_step_id} '
-        f"if the step works from the filenames alone; "
-        f'"{target}" indexes the files from step {source_step_id} if the '
-        f"entries are generic filename and description entries; "
-        f'"{target}" contains "<value>" or "{target}" contains exactly '
-        f'"<value>" when the task names an exact value the deliverable '
-        f'must keep; or "{target}" preserves <fields> from step '
-        f"{source_step_id} when fields must carry over from the "
-        f"source records."
-    )
-    return LintFinding(step_id, "error", "unverified_deliverable", detail)
-
-
-def _unverified_deliverable_warnings(
-    steps: list,
-    per_item_fired: set[tuple[int, str]],
-) -> list[LintFinding]:
-    """The unverifiable-deliverable blocking error (verifiable plans).
-
-    Same shape as the attested-compile warning, promoted to ERROR:
-    a step that produces a deliverable from what earlier steps
-    gathered, with every Then clause on trust. The per-item error
-    already names the flaw when it fires for the same step and
-    target, so those pairs are suppressed here and one flaw gets
-    one finding."""
-    findings: list[LintFinding] = []
-    for step, source_step_id, deliverables in _attested_compile_candidates(steps):
-        if any((step.id, deliverable) in per_item_fired for deliverable in deliverables):
-            continue
-        target = sorted(deliverables)[0]
-        findings.append(_unverified_deliverable_finding(step.id, source_step_id, target))
-    return findings
 
 
 def _duplicate_deliverable_finding(step_id: int, target: str, first_step: int) -> LintFinding:

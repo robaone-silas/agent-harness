@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from pathlib import Path
+
+from . import run_code as _run_code
 
 
 class ToolError(RuntimeError):
@@ -72,6 +75,25 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         out = (proc.stdout or "") + (proc.stderr or "")
         out = _truncate(out.strip(), max_output_chars) or "(no output)"
         return f"exit={proc.returncode}\n{out}"
+
+    def t_run_code(code: str, output_path: str | None = None) -> str:
+        output_file_path = _run_code.validate_run_code_arguments(
+            code, output_path, blocked, _resolve_for_write, ToolError, Refusal)
+        generated_dir = jail.resolve(".harness/generated")
+        generated_dir.mkdir(parents=True, exist_ok=True)
+        generated_fd, generated_name = tempfile.mkstemp(
+            dir=generated_dir, prefix="run_code_", suffix=".py")
+        generated_script_path = Path(generated_name)
+        with os.fdopen(generated_fd, "w", encoding="utf-8") as script_file:
+            script_file.write(code)
+        returncode, program_stdout, program_stderr = _run_code.execute_sandboxed_script(
+            jail.root, generated_script_path, exec_timeout, ToolError, Refusal)
+        result_text, should_write = _run_code.format_run_code_result(
+            returncode, program_stdout, program_stderr, output_path, max_output_chars)
+        if should_write and output_file_path is not None:
+            output_file_path.parent.mkdir(parents=True, exist_ok=True)
+            output_file_path.write_text(program_stdout, encoding="utf-8")
+        return result_text
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
         # Issue #49: a truncated read used to say only how many chars
@@ -210,9 +232,13 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         import fnmatch
         if not pattern:
             raise ToolError("pattern must not be empty")
+        store = jail.root / ".harness"
         matches = []
         for p in sorted(jail.root.rglob("*")):
-            if not p.is_file():
+            if not p.is_file() or p == store or store in p.parents:
+                continue
+            resolved = p.resolve()
+            if resolved != jail.root and jail.root not in resolved.parents:
                 continue
             rel = str(p.relative_to(jail.root))
             if not fnmatch.fnmatch(rel, glob):
@@ -235,6 +261,26 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
                                                   "description": "Shell command to run."}},
                         "required": ["command"]},
          "func": lambda a: t_exec(a["command"])},
+        {"name": "run_code", "description":
+         "Run Python code in an isolated workspace-jailed sandbox and return "
+         "its exact output. Use this instead of answering a computation, "
+         "count, or transformation in prose: write code that computes it, "
+         "let the harness run it, and use the output it returns. File access "
+         "is confined to the workspace (excluding .harness writes); "
+         "subprocesses, network access, and host environment variables are "
+         "blocked. When output_path is given, the harness writes the "
+         "program's stdout to that file itself, so the result is a file the "
+         "verifier can check rather than a claim in your answer. A program "
+         "that fails writes no output file.",
+         "parameters": {"type": "object",
+                        "properties": {
+                            "code": {"type": "string",
+                                     "description": "Python code to run."},
+                            "output_path": {"type": "string",
+                                            "description": "Optional workspace file "
+                                            "to receive the program's stdout."}},
+                        "required": ["code"]},
+         "func": lambda arguments: t_run_code(arguments["code"], arguments.get("output_path"))},
         {"name": "read_file", "description":
          "Read a text file, optionally paged by line offset/limit. "
          "If the result is cut short, it names the offset to read next: "

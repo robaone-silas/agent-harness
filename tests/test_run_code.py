@@ -232,6 +232,86 @@ def t_run_code_through_the_loop_writes_the_answer():
         shutil.rmtree(workspace_dir)
 
 
+def t_run_code_blank_output_path_rejected():
+    registry, workspace_dir = make_registry()
+    try:
+        try:
+            registry["run_code"]["func"]({"code": "print(1)", "output_path": "   "})
+            check("blank output_path rejected", False, "no error raised")
+        except ToolError as error:
+            check("blank output_path rejected", "blank" in str(error), str(error))
+        check("blank output_path wrote no file",
+              sorted(p.name for p in Path(workspace_dir).iterdir()) == [],
+              str(sorted(Path(workspace_dir).iterdir())))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_directory_output_path_rejected():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "results").mkdir()
+        try:
+            registry["run_code"]["func"]({"code": "print(1)", "output_path": "results"})
+            check("directory output_path rejected", False, "no error raised")
+        except ToolError as error:
+            check("directory output_path rejected", "directory" in str(error), str(error))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_non_string_arguments_rejected():
+    registry, workspace_dir = make_registry()
+    try:
+        for bad_args in ({"code": 42}, {"code": "print(1)", "output_path": 7}):
+            try:
+                registry["run_code"]["func"](bad_args)
+                check(f"non-string rejected {bad_args}", False, "no error raised")
+            except ToolError:
+                check(f"non-string rejected {bad_args}", True)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_silent_program_writes_no_output_file():
+    registry, workspace_dir = make_registry()
+    try:
+        result = registry["run_code"]["func"]({
+            "code": "x = 1",
+            "output_path": "answer.txt"})
+        check("silent program writes no output file",
+              not Path(workspace_dir, "answer.txt").exists(), result)
+        check("silent program reports why",
+              "printed nothing" in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_each_call_gets_its_own_script():
+    registry, workspace_dir = make_registry()
+    try:
+        registry["run_code"]["func"]({"code": "print('first')"})
+        registry["run_code"]["func"]({"code": "print('second')"})
+        scripts = sorted(Path(workspace_dir, ".harness", "generated").glob("run_code_*.py"))
+        contents = sorted(p.read_text() for p in scripts)
+        check("each run_code call keeps its own script",
+              contents == ["print('first')", "print('second')"], str(contents))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_grep_files_skips_harness_store():
+    registry, workspace_dir = make_registry()
+    try:
+        registry["run_code"]["func"]({"code": "print('needle')"})
+        Path(workspace_dir, "notes.py").write_text("needle here\n")
+        found = registry["grep_files"]["func"]({"pattern": "needle", "glob": "*.py"})
+        check("grep_files ignores .harness store",
+              ".harness" not in found and "notes.py" in found, found)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -245,6 +325,12 @@ if __name__ == "__main__":
                           t_run_code_times_out_like_exec,
                           t_run_code_registered_and_described_for_the_model,
                           t_run_code_is_not_a_discovery_tool,
-                          t_run_code_through_the_loop_writes_the_answer]:
+                          t_run_code_through_the_loop_writes_the_answer,
+                          t_run_code_blank_output_path_rejected,
+                          t_run_code_directory_output_path_rejected,
+                          t_run_code_non_string_arguments_rejected,
+                          t_run_code_silent_program_writes_no_output_file,
+                          t_run_code_each_call_gets_its_own_script,
+                          t_grep_files_skips_harness_store]:
         test_function()
     print("\nAll run_code tests passed.")

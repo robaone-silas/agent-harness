@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -74,8 +75,6 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         out = _truncate(out.strip(), max_output_chars) or "(no output)"
         return f"exit={proc.returncode}\n{out}"
 
-    run_code_counter = 0
-
     def t_run_code(code: str, output_path: str | None = None) -> str:
         # 2026-11-04: a direct answer is attestation, an executed program
         # is checkable. The model supplies Python code; the harness owns
@@ -86,20 +85,27 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         # itself. No transcription step stands between the computation
         # and the file the Then verifier checks. A failed program writes
         # no output file, so a stale or partial result cannot pass.
-        nonlocal run_code_counter
-        if not code or not code.strip():
-            raise ToolError("code must not be empty")
+        if not isinstance(code, str) or not code.strip():
+            raise ToolError("code must be a non-empty string")
+        if output_path is not None and not isinstance(output_path, str):
+            raise ToolError("output_path must be a string")
         for blocked_pattern in blocked:
             if blocked_pattern in code:
                 raise Refusal(f"blocked command pattern: {blocked_pattern!r}")
         output_file_path = None
         if output_path:
+            if not output_path.strip():
+                raise ToolError("output_path must not be blank")
             output_file_path = _resolve_for_write(output_path)
-        run_code_counter += 1
-        generated_script_path = jail.resolve(
-            f".harness/generated/run_code_{run_code_counter}.py")
-        generated_script_path.parent.mkdir(parents=True, exist_ok=True)
-        generated_script_path.write_text(code)
+            if output_file_path.is_dir():
+                raise ToolError(f"output_path {output_path!r} is a directory")
+        generated_dir = jail.resolve(".harness/generated")
+        generated_dir.mkdir(parents=True, exist_ok=True)
+        generated_fd, generated_name = tempfile.mkstemp(
+            dir=generated_dir, prefix="run_code_", suffix=".py")
+        generated_script_path = Path(generated_name)
+        with os.fdopen(generated_fd, "w") as script_file:
+            script_file.write(code)
         try:
             completed_process = subprocess.run(
                 [sys.executable, str(generated_script_path)],
@@ -116,6 +122,9 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         if output_file_path is not None:
             if completed_process.returncode != 0:
                 return result_text + "\n(no output file written: the program failed)"
+            if not program_stdout:
+                return result_text + (
+                    "\n(no output file written: the program printed nothing)")
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
             output_file_path.write_text(program_stdout)
             result_text += f"\nwrote {len(program_stdout)} bytes to {output_path}"
@@ -258,9 +267,10 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         import fnmatch
         if not pattern:
             raise ToolError("pattern must not be empty")
+        store = jail.root / ".harness"
         matches = []
         for p in sorted(jail.root.rglob("*")):
-            if not p.is_file():
+            if not p.is_file() or store in p.parents:
                 continue
             rel = str(p.relative_to(jail.root))
             if not fnmatch.fnmatch(rel, glob):

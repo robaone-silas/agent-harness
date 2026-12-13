@@ -87,7 +87,7 @@ def _run_tool_once(tool_def, tool_name, args, refusal_hint):
     except _tools.Refusal as e:
         tool_result = f"ERROR: {e}"
         if refusal_hint and tool_name in (
-                "write_file", "append_file", "edit_file"):
+                "write_file", "append_file", "edit_file", "run_code"):
             tool_result += f"\n{refusal_hint}"
         return tool_result, "refused"
     except _tools.ToolError as e:

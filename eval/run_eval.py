@@ -79,11 +79,9 @@ def _check_bug(sbox: Path):
     return True, "ok"
 
 
-def _setup_count(sbox: Path):
-    pass
-
 def _setup_multi(sbox: Path):
     pass
+
 
 def _check_count(sbox: Path):
     p = sbox / "count.txt"
@@ -146,7 +144,7 @@ TASKS = [
      "task": ("Count how many times the letter 'e' appears in the word 'seventeen'. "
               "Use the run_code tool to compute the count, and write just the number "
               "to count.txt"),
-     "setup": _setup_count, "check": _check_count},
+     "setup": _setup_multi, "check": _check_count},
 ]
 
 

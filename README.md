@@ -31,7 +31,7 @@ Env vars `HARNESS_MODEL`, `HARNESS_ENDPOINT`, `HARNESS_WORKSPACE` also work.
 python3 eval/run_eval.py --model gemma4:e2b
 ```
 
-Five tiny tasks (write, compute, search, fix, multi-step), each graded by a
+Six tiny tasks (write, compute, search, fix, multi-step, count-with-code), each graded by a
 checker on disk. Watch the `native=` vs `fallback=` counts: they tell you
 whether the model's native function calling is actually engaging.
 

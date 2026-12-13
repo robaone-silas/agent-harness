@@ -14,10 +14,11 @@ a correct computation becomes a wrong claim.
 
 run_code collapses that into one harness-owned step. The model supplies
 Python code, the harness writes it to a jailed internal script, runs it
-with the same timeout and blocked-command guards as exec, and, when an
-output path is given, writes the program's exact stdout to that file
-itself. The Then verifier then checks the file, never the model's prose
-about the file.
+inside an isolated Python sandbox (`-I`, sanitized environment, resource
+limits, and a runtime audit hook with blocked-command and timeout guards),
+and, when an output path is given, writes the program's exact stdout to
+that file itself. The verifier then checks the file, never the model's
+prose about the file.
 
 Run: python3 tests/test_run_code.py
 """
@@ -572,6 +573,118 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
         shutil.rmtree(workspace_dir)
 
 
+def t_run_code_blocks_chdir_and_dir_fd_escape():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-dirfd-")
+    outside_secret = Path(outside_dir, "secret.txt")
+    outside_secret.write_text("TOP_SECRET")
+    outside_escape = Path(outside_dir, "pwned.txt")
+    Path(workspace_dir, "sub").mkdir()
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import os\nos.chdir('sub')"
+            }),
+            "os.chdir inside jail refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import os\nos.fchdir(0)"
+            }),
+            "os.fchdir refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import os\nos.open('.', os.O_RDONLY)"
+            }),
+            "opening jail root directory refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import os\nos.open('missing', os.O_RDONLY | os.O_DIRECTORY)"
+            }),
+            "O_DIRECTORY open refused",
+        )
+        rel_outside = f"../{Path(outside_dir).name}"
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": (
+                    "import os\n"
+                    "fd = os.open('.', os.O_RDONLY)\n"
+                    "os.chdir('sub')\n"
+                    f"with os.fdopen(os.open('{rel_outside}/secret.txt', os.O_RDONLY, dir_fd=fd)) as f:\n"
+                    "    print(f.read())\n"
+                )
+            }),
+            "dir_fd + chdir outside read refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": (
+                    "import os\n"
+                    "fd = os.open('.', os.O_RDONLY)\n"
+                    "os.chdir('sub')\n"
+                    f"out = os.open('{rel_outside}/pwned.txt', os.O_WRONLY | os.O_CREAT, dir_fd=fd)\n"
+                    "os.write(out, b'pwned')\n"
+                )
+            }),
+            "dir_fd + chdir outside write refused",
+        )
+        check("outside file not created via dir_fd escape", not outside_escape.exists())
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_handles_closed_refusal_fd_without_bypass():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-closefd-")
+    outside_file = Path(outside_dir, "escape.txt")
+    try:
+        uncaught_result = registry["run_code"]["func"]({
+            "code": (
+                "import os\n"
+                "os.closerange(3, 32)\n"
+                f"open({str(outside_file)!r}, 'w').write('pwned')\n"
+            ),
+            "output_path": "answer.txt",
+        })
+        check("closed refusal_fd uncaught violation still fails",
+              uncaught_result.startswith("exit=1"), uncaught_result)
+        check("closed refusal_fd raises PermissionError, not OSError",
+              "PermissionError" in uncaught_result, uncaught_result)
+        check("closed refusal_fd uncaught writes no output_path",
+              not Path(workspace_dir, "answer.txt").exists())
+
+        caught_result = registry["run_code"]["func"]({
+            "code": (
+                "import os\n"
+                "os.closerange(3, 32)\n"
+                "try:\n"
+                f"    open({str(outside_file)!r}, 'w').write('pwned')\n"
+                "except PermissionError:\n"
+                "    pass\n"
+                "print('ok')\n"
+            ),
+            "output_path": "answer.txt",
+        })
+        check("closed refusal_fd caught violation still exits nonzero",
+              caught_result.startswith("exit=1"), caught_result)
+        check("closed refusal_fd caught writes no output_path",
+              not Path(workspace_dir, "answer.txt").exists())
+        check("outside file not created with closed refusal_fd",
+              not outside_file.exists())
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -603,6 +716,8 @@ if __name__ == "__main__":
                           t_run_code_strips_host_environment_secrets,
                           t_run_code_allows_workspace_io_and_stdlib_computation,
                           t_grep_files_skips_symlinks_outside_jail,
-                          t_run_code_refusal_triggers_refusal_hint_in_loop]:
+                          t_run_code_refusal_triggers_refusal_hint_in_loop,
+                          t_run_code_blocks_chdir_and_dir_fd_escape,
+                          t_run_code_handles_closed_refusal_fd_without_bypass]:
         test_function()
     print("\nAll run_code tests passed.")

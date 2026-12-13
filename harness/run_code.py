@@ -1,6 +1,7 @@
 """Validation, formatting, and isolated execution sandbox for run_code."""
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import subprocess
@@ -24,6 +25,7 @@ _BLOCKED_EVENTS = frozenset({
     "os.fork",
     "os.forkpty",
     "os.kill",
+    "os.chdir",
     "subprocess.Popen",
     "pty.spawn",
     "webbrowser.open",
@@ -144,36 +146,39 @@ def format_run_code_result(
     return result_text + f"\nwrote {len(stdout)} bytes to {output_path}", True
 
 
+def _apply_single_rlimit(limit_name: str, target_value: int) -> None:
+    resource_id = getattr(_resource, limit_name, None)
+    if resource_id is None:
+        return
+    _, hard_limit = _resource.getrlimit(resource_id)
+    bounded_value = target_value
+    if hard_limit != _resource.RLIM_INFINITY:
+        bounded_value = min(target_value, hard_limit)
+    _resource.setrlimit(resource_id, (bounded_value, bounded_value))
+
+
 def _build_resource_limiter(exec_timeout: int):
     if _resource is None or os.name != "posix":
         return None
     cpu_limit_seconds = max(int(exec_timeout) + 1, 1)
 
     def apply_limits() -> None:
-        for limit_name, target_value in (
-            ("RLIMIT_CPU", cpu_limit_seconds),
-            ("RLIMIT_FSIZE", _SANDBOX_FILE_LIMIT_BYTES),
-        ):
-            resource_id = getattr(_resource, limit_name, None)
-            if resource_id is None:
-                continue
-            _, hard_limit = _resource.getrlimit(resource_id)
-            bounded_value = target_value
-            if hard_limit != _resource.RLIM_INFINITY:
-                bounded_value = min(target_value, hard_limit)
-            _resource.setrlimit(resource_id, (bounded_value, bounded_value))
+        _apply_single_rlimit("RLIMIT_CPU", cpu_limit_seconds)
+        _apply_single_rlimit("RLIMIT_FSIZE", _SANDBOX_FILE_LIMIT_BYTES)
 
     return apply_limits
 
 
 def _kill_timed_out_process(process: subprocess.Popen[str]) -> None:
-    if os.name == "posix":
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    else:
+    if os.name != "posix":
         process.kill()
+        process.communicate()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        if process.poll() is None:
+            raise
     process.communicate()
 
 
@@ -247,7 +252,10 @@ def _build_audit_hook(
     def record_and_deny(reason: str) -> None:
         if not violations:
             violations.append(reason)
-            os.write(refusal_fd, reason.encode("utf-8", errors="replace"))
+            try:
+                os.write(refusal_fd, reason.encode("utf-8", errors="replace"))
+            except OSError as exc:
+                sys.stderr.write(f"{reason} (refusal pipe unavailable: {exc})\n")
         raise PermissionError(reason)
 
     def validate_path(raw_path: object, write: bool) -> Path | None:
@@ -276,59 +284,101 @@ def _build_audit_hook(
             if index < len(args) and args[index] not in (-1, None):
                 record_and_deny(f"sandbox blocked dir_fd argument in {event}")
 
+    def handle_import(_event: str, args: tuple[object, ...]) -> None:
+        module_name = args[0] if args else ""
+        top_level = module_name.split(".", 1)[0] if isinstance(module_name, str) else ""
+        if top_level in _BLOCKED_IMPORTS:
+            record_and_deny(f"sandbox blocked import {module_name!r}")
+
+    def handle_open(_event: str, args: tuple[object, ...]) -> None:
+        raw_path, mode, flags = args
+        directory_flag = getattr(os, "O_DIRECTORY", 0)
+        if isinstance(flags, int) and bool(flags & directory_flag):
+            record_and_deny(f"sandbox blocked directory open: {raw_path!r}")
+        is_write = (
+            (isinstance(mode, str) and any(char in mode for char in "wax+"))
+            or (isinstance(flags, int) and bool(flags & write_open_flags))
+        )
+        resolved = validate_path(raw_path, write=is_write)
+        if resolved is not None and resolved.is_dir():
+            record_and_deny(f"sandbox blocked directory open: {raw_path!r}")
+
+    def handle_single_path_write(event: str, args: tuple[object, ...]) -> None:
+        reject_non_default_dir_fd(event, args)
+        validate_path(args[0], write=True)
+
+    def handle_two_path_write(event: str, args: tuple[object, ...]) -> None:
+        reject_non_default_dir_fd(event, args)
+        validate_path(args[0], write=True)
+        validate_path(args[1], write=True)
+
+    def handle_symlink(event: str, args: tuple[object, ...]) -> None:
+        reject_non_default_dir_fd(event, args)
+        dst_resolved = validate_path(args[1], write=True)
+        raw_target = os.fsdecode(args[0])
+        target_path = Path(raw_target)
+        if not target_path.is_absolute() and dst_resolved is not None:
+            target_resolved = (dst_resolved.parent / target_path).resolve()
+        else:
+            target_resolved = target_path.resolve()
+        if not _is_under_directory(target_resolved, jail_root) or _is_under_directory(target_resolved, harness_store):
+            record_and_deny(f"sandbox blocked symlink target outside jail: {args[0]!r}")
+
+    def handle_copy(_event: str, args: tuple[object, ...]) -> None:
+        validate_path(args[0], write=False)
+        validate_path(args[1], write=True)
+
+    def handle_single_path_read(_event: str, args: tuple[object, ...]) -> None:
+        validate_path(args[0], write=False)
+
+    event_handlers = {
+        "import": handle_import,
+        "open": handle_open,
+        "os.rename": handle_two_path_write,
+        "os.link": handle_two_path_write,
+        "os.symlink": handle_symlink,
+        "shutil.copyfile": handle_copy,
+        "shutil.copymode": handle_copy,
+        "shutil.copystat": handle_copy,
+        "os.listdir": handle_single_path_read,
+        "os.scandir": handle_single_path_read,
+    }
+    for single_write_event in _SINGLE_PATH_WRITE_EVENTS:
+        event_handlers[single_write_event] = handle_single_path_write
+
     def audit_hook(event: str, args: tuple[object, ...]) -> None:
         if event in _BLOCKED_EVENTS:
             record_and_deny(f"sandbox blocked {event}")
-        if event == "import":
-            module_name = args[0] if args else ""
-            top_level = module_name.split(".", 1)[0] if isinstance(module_name, str) else ""
-            if top_level in _BLOCKED_IMPORTS:
-                record_and_deny(f"sandbox blocked import {module_name!r}")
-            return
-        if event == "open":
-            raw_path, mode, flags = args
-            is_write = (
-                (isinstance(mode, str) and any(char in mode for char in "wax+"))
-                or (isinstance(flags, int) and bool(flags & write_open_flags))
-            )
-            validate_path(raw_path, write=is_write)
-            return
-        if event in _SINGLE_PATH_WRITE_EVENTS:
-            reject_non_default_dir_fd(event, args)
-            validate_path(args[0], write=True)
-            return
-        if event in ("os.rename", "os.link"):
-            reject_non_default_dir_fd(event, args)
-            validate_path(args[0], write=True)
-            validate_path(args[1], write=True)
-            return
-        if event == "os.symlink":
-            reject_non_default_dir_fd(event, args)
-            dst_resolved = validate_path(args[1], write=True)
-            raw_target = os.fsdecode(args[0])
-            target_path = Path(raw_target)
-            if not target_path.is_absolute() and dst_resolved is not None:
-                target_resolved = (dst_resolved.parent / target_path).resolve()
-            else:
-                target_resolved = target_path.resolve()
-            if not _is_under_directory(target_resolved, jail_root) or _is_under_directory(target_resolved, harness_store):
-                record_and_deny(f"sandbox blocked symlink target outside jail: {args[0]!r}")
-            return
-        if event in ("shutil.copyfile", "shutil.copymode", "shutil.copystat"):
-            validate_path(args[0], write=False)
-            validate_path(args[1], write=True)
-            return
-        if event in ("os.listdir", "os.scandir"):
-            validate_path(args[0], write=False)
-            return
-        if event == "os.chdir":
-            target = validate_path(args[0], write=False)
-            if target is not None and not _is_under_directory(target, jail_root):
-                record_and_deny(f"sandbox blocked chdir outside jail: {args[0]!r}")
-            if target is not None and _is_under_directory(target, harness_store):
-                record_and_deny(f"sandbox blocked chdir into .harness: {args[0]!r}")
+        handler = event_handlers.get(event)
+        if handler is not None:
+            handler(event, args)
 
     return audit_hook
+
+
+def _resolve_sandbox_exit(
+    system_exit: SystemExit | None,
+    has_violations: bool,
+) -> tuple[int, str | None]:
+    if system_exit is None:
+        return (1 if has_violations else 0), None
+    if system_exit.code is None:
+        exit_code, error_message = 0, None
+    elif isinstance(system_exit.code, int):
+        exit_code, error_message = system_exit.code, None
+    else:
+        exit_code, error_message = 1, f"{system_exit.code}\n"
+    if has_violations and exit_code == 0:
+        return 1, error_message
+    return exit_code, error_message
+
+
+def _close_refusal_fd(refusal_fd: int) -> None:
+    try:
+        os.close(refusal_fd)
+    except OSError as exc:
+        if exc.errno != errno.EBADF:
+            sys.stderr.write(f"sandbox refusal pipe close error: {exc}\n")
 
 
 def _run_sandboxed_main() -> int:
@@ -350,21 +400,16 @@ def _run_sandboxed_main() -> int:
     )
     main_module = types.ModuleType("__main__")
     sys.modules["__main__"] = main_module
-    exit_code = 0
+    caught_exit: SystemExit | None = None
     try:
         exec(compiled, main_module.__dict__)
     except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            sys.stderr.write(f"{exc.code}\n")
-            exit_code = 1
+        caught_exit = exc
     finally:
-        os.close(refusal_fd)
-    if violations and exit_code == 0:
-        return 1
+        _close_refusal_fd(refusal_fd)
+    exit_code, error_message = _resolve_sandbox_exit(caught_exit, bool(violations))
+    if error_message is not None:
+        sys.stderr.write(error_message)
     return exit_code
 
 

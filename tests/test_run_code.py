@@ -312,6 +312,266 @@ def t_grep_files_skips_harness_store():
         shutil.rmtree(workspace_dir)
 
 
+def assert_raises(exc_type, fn, label):
+    try:
+        fn()
+    except exc_type as error:
+        check(label, True)
+        return error
+    check(label, False, f"expected {exc_type.__name__}")
+    return None
+
+
+def t_run_code_empty_string_output_path_rejected():
+    registry, workspace_dir = make_registry()
+    try:
+        error = assert_raises(
+            ToolError,
+            lambda: registry["run_code"]["func"]({"code": "print(1)", "output_path": ""}),
+            "empty string output_path rejected",
+        )
+        check("empty string output_path message", "blank" in str(error), str(error))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_blocks_write_outside_jail():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-outside-")
+    outside_file = Path(outside_dir, "escape.txt")
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": f"open({str(outside_file)!r}, 'w').write('pwned')"
+            }),
+            "direct write outside jail refused",
+        )
+        check("outside file was not created", not outside_file.exists())
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_blocks_read_outside_jail():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-secret-")
+    outside_file = Path(outside_dir, "secret.txt")
+    outside_file.write_text("TOP_SECRET")
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": f"print(open({str(outside_file)!r}).read())"
+            }),
+            "direct read outside jail refused",
+        )
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_blocks_direct_write_into_harness_store():
+    registry, workspace_dir = make_registry()
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "open('.harness/evil.txt', 'w').write('x')"
+            }),
+            "direct write inside .harness refused",
+        )
+        check("harness evil file not created",
+              not Path(workspace_dir, ".harness", "evil.txt").exists())
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_blocks_reading_generated_scripts():
+    registry, workspace_dir = make_registry()
+    try:
+        registry["run_code"]["func"]({"code": "print('first')"})
+        scripts = list(Path(workspace_dir, ".harness", "generated").glob("run_code_*.py"))
+        check("generated script exists", len(scripts) == 1)
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": f"print(open({str(scripts[0])!r}).read())"
+            }),
+            "reading .harness/generated refused",
+        )
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_blocks_caught_sandbox_violation():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-caught-")
+    outside_file = Path(outside_dir, "escape.txt")
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": (
+                    "try:\n"
+                    f"    open({str(outside_file)!r}, 'w').write('pwned')\n"
+                    "except Exception:\n"
+                    "    pass\n"
+                    "print('ok')\n"
+                ),
+                "output_path": "answer.txt",
+            }),
+            "caught sandbox violation still refused",
+        )
+        check("no output written after caught violation",
+              not Path(workspace_dir, "answer.txt").exists())
+        check("outside file not created", not outside_file.exists())
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_blocks_obfuscated_os_system_and_subprocess():
+    registry, workspace_dir = make_registry(blocked=("rm -rf /",))
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import os\nos.system('echo r' + 'm -rf /')"
+            }),
+            "obfuscated os.system refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import subprocess\nsubprocess.run(['echo', 'hi'])"
+            }),
+            "subprocess refused",
+        )
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_blocks_network_ctypes_and_symlink_escape():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="run-code-sym-")
+    outside_file = Path(outside_dir, "secret.txt")
+    outside_file.write_text("SECRET")
+    try:
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import socket\nsocket.socket()"
+            }),
+            "socket refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": "import ctypes\nctypes.CDLL(None)"
+            }),
+            "ctypes refused",
+        )
+        assert_raises(
+            Refusal,
+            lambda: registry["run_code"]["func"]({
+                "code": f"import os\nos.symlink({str(outside_file)!r}, 'leak.txt')"
+            }),
+            "symlink outside jail refused",
+        )
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_strips_host_environment_secrets():
+    import os
+    registry, workspace_dir = make_registry()
+    previous = os.environ.get("HARNESS_TEST_SECRET_TOKEN")
+    os.environ["HARNESS_TEST_SECRET_TOKEN"] = "super-secret-value-123"
+    try:
+        result = registry["run_code"]["func"]({
+            "code": "import os\nprint(os.environ.get('HARNESS_TEST_SECRET_TOKEN', 'MISSING'))"
+        })
+        check("host secret stripped from run_code env",
+              "MISSING" in result and "super-secret-value-123" not in result, result)
+    finally:
+        if previous is None:
+            os.environ.pop("HARNESS_TEST_SECRET_TOKEN", None)
+        else:
+            os.environ["HARNESS_TEST_SECRET_TOKEN"] = previous
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_allows_workspace_io_and_stdlib_computation():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "data.csv").write_text("item,amount\na,10\nb,15\n")
+        result = registry["run_code"]["func"]({
+            "code": (
+                "import csv, json, math, random, datetime\n"
+                "with open('data.csv') as f:\n"
+                "    total = sum(int(r['amount']) for r in csv.DictReader(f))\n"
+                "with open('scratch.txt', 'w') as out:\n"
+                "    out.write(str(total))\n"
+                "print(json.dumps({'total': total, 'sqrt': int(math.sqrt(total))}))\n"
+            ),
+            "output_path": "summary.json",
+        })
+        check("workspace I/O and stdlib computation succeeds",
+              result.startswith("exit=0") and Path(workspace_dir, "scratch.txt").read_text() == "25",
+              result)
+        check("summary written", '"total": 25' in Path(workspace_dir, "summary.json").read_text())
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_grep_files_skips_symlinks_outside_jail():
+    registry, workspace_dir = make_registry()
+    outside_dir = tempfile.mkdtemp(prefix="grep-outside-")
+    outside_file = Path(outside_dir, "secret.txt")
+    outside_file.write_text("needle outside\n")
+    try:
+        Path(workspace_dir, "leak.txt").symlink_to(outside_file)
+        Path(workspace_dir, "inside.txt").write_text("needle inside\n")
+        found = registry["grep_files"]["func"]({"pattern": "needle", "glob": "*.txt"})
+        check("grep_files ignores outside symlink",
+              "leak.txt" not in found and "inside.txt" in found, found)
+    finally:
+        shutil.rmtree(workspace_dir)
+        shutil.rmtree(outside_dir)
+
+
+def t_run_code_refusal_triggers_refusal_hint_in_loop():
+    workspace_dir = tempfile.mkdtemp(prefix="run-code-hint-")
+    try:
+        config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
+                        max_consecutive_errors=3)
+        queued_calls = [
+            {"role": "assistant", "content": "Writing to .harness.",
+             "tool_calls": [{"function": {"name": "run_code",
+                                          "arguments": {
+                                              "code": "print('4')",
+                                              "output_path": ".harness/answer.txt"}}}]},
+            {"role": "assistant", "content": "DONE: stopped."},
+        ]
+
+        def fake_chat(messages, tool_defs):
+            return queued_calls.pop(0)
+
+        run_result = loop.run(
+            "compute count",
+            config,
+            chat_fn=fake_chat,
+            refusal_hint="Write deliverables to answer.txt instead.",
+        )
+        check("refusal hint appended on run_code refusal",
+              "Write deliverables to answer.txt instead." in (run_result.steps[0].result or ""),
+              str(run_result.steps[0].result))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -331,6 +591,18 @@ if __name__ == "__main__":
                           t_run_code_non_string_arguments_rejected,
                           t_run_code_silent_program_writes_no_output_file,
                           t_run_code_each_call_gets_its_own_script,
-                          t_grep_files_skips_harness_store]:
+                          t_grep_files_skips_harness_store,
+                          t_run_code_empty_string_output_path_rejected,
+                          t_run_code_blocks_write_outside_jail,
+                          t_run_code_blocks_read_outside_jail,
+                          t_run_code_blocks_direct_write_into_harness_store,
+                          t_run_code_blocks_reading_generated_scripts,
+                          t_run_code_blocks_caught_sandbox_violation,
+                          t_run_code_blocks_obfuscated_os_system_and_subprocess,
+                          t_run_code_blocks_network_ctypes_and_symlink_escape,
+                          t_run_code_strips_host_environment_secrets,
+                          t_run_code_allows_workspace_io_and_stdlib_computation,
+                          t_grep_files_skips_symlinks_outside_jail,
+                          t_run_code_refusal_triggers_refusal_hint_in_loop]:
         test_function()
     print("\nAll run_code tests passed.")

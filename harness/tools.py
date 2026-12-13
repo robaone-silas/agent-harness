@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
+
+from . import run_code as _run_code
 
 
 class ToolError(RuntimeError):
@@ -76,58 +77,22 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         return f"exit={proc.returncode}\n{out}"
 
     def t_run_code(code: str, output_path: str | None = None) -> str:
-        # 2026-11-04: a direct answer is attestation, an executed program
-        # is checkable. The model supplies Python code; the harness owns
-        # everything after that: it writes the code to an internal script
-        # (never a deliverable, and never listed), runs it with the same
-        # timeout and blocked-command guards as exec, and, when an output
-        # path is given, writes the program's exact stdout to that file
-        # itself. No transcription step stands between the computation
-        # and the file the Then verifier checks. A failed program writes
-        # no output file, so a stale or partial result cannot pass.
-        if not isinstance(code, str) or not code.strip():
-            raise ToolError("code must be a non-empty string")
-        if output_path is not None and not isinstance(output_path, str):
-            raise ToolError("output_path must be a string")
-        for blocked_pattern in blocked:
-            if blocked_pattern in code:
-                raise Refusal(f"blocked command pattern: {blocked_pattern!r}")
-        output_file_path = None
-        if output_path:
-            if not output_path.strip():
-                raise ToolError("output_path must not be blank")
-            output_file_path = _resolve_for_write(output_path)
-            if output_file_path.is_dir():
-                raise ToolError(f"output_path {output_path!r} is a directory")
+        output_file_path = _run_code.validate_run_code_arguments(
+            code, output_path, blocked, _resolve_for_write, ToolError, Refusal)
         generated_dir = jail.resolve(".harness/generated")
         generated_dir.mkdir(parents=True, exist_ok=True)
         generated_fd, generated_name = tempfile.mkstemp(
             dir=generated_dir, prefix="run_code_", suffix=".py")
         generated_script_path = Path(generated_name)
-        with os.fdopen(generated_fd, "w") as script_file:
+        with os.fdopen(generated_fd, "w", encoding="utf-8") as script_file:
             script_file.write(code)
-        try:
-            completed_process = subprocess.run(
-                [sys.executable, str(generated_script_path)],
-                cwd=str(jail.root), capture_output=True, text=True,
-                timeout=exec_timeout)
-        except subprocess.TimeoutExpired:
-            raise ToolError(f"command timed out after {exec_timeout}s")
-        program_stdout = completed_process.stdout or ""
-        program_stderr = completed_process.stderr or ""
-        combined_output = program_stdout + program_stderr
-        combined_output = (_truncate(combined_output.strip(), max_output_chars)
-                           or "(no output)")
-        result_text = f"exit={completed_process.returncode}\n{combined_output}"
-        if output_file_path is not None:
-            if completed_process.returncode != 0:
-                return result_text + "\n(no output file written: the program failed)"
-            if not program_stdout:
-                return result_text + (
-                    "\n(no output file written: the program printed nothing)")
+        returncode, program_stdout, program_stderr = _run_code.execute_sandboxed_script(
+            jail.root, generated_script_path, exec_timeout, ToolError, Refusal)
+        result_text, should_write = _run_code.format_run_code_result(
+            returncode, program_stdout, program_stderr, output_path, max_output_chars)
+        if should_write and output_file_path is not None:
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
-            output_file_path.write_text(program_stdout)
-            result_text += f"\nwrote {len(program_stdout)} bytes to {output_path}"
+            output_file_path.write_text(program_stdout, encoding="utf-8")
         return result_text
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
@@ -270,7 +235,10 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         store = jail.root / ".harness"
         matches = []
         for p in sorted(jail.root.rglob("*")):
-            if not p.is_file() or store in p.parents:
+            if not p.is_file() or p == store or store in p.parents:
+                continue
+            resolved = p.resolve()
+            if resolved != jail.root and jail.root not in resolved.parents:
                 continue
             rel = str(p.relative_to(jail.root))
             if not fnmatch.fnmatch(rel, glob):
@@ -294,10 +262,13 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
                         "required": ["command"]},
          "func": lambda a: t_exec(a["command"])},
         {"name": "run_code", "description":
-         "Run Python code and return its exact output. Use this instead of "
-         "answering a computation, count, or transformation in prose: write "
-         "code that computes it, let the harness run it, and use the output "
-         "it returns. When output_path is given, the harness writes the "
+         "Run Python code in an isolated workspace-jailed sandbox and return "
+         "its exact output. Use this instead of answering a computation, "
+         "count, or transformation in prose: write code that computes it, "
+         "let the harness run it, and use the output it returns. File access "
+         "is confined to the workspace (excluding .harness writes); "
+         "subprocesses, network access, and host environment variables are "
+         "blocked. When output_path is given, the harness writes the "
          "program's stdout to that file itself, so the result is a file the "
          "verifier can check rather than a claim in your answer. A program "
          "that fails writes no output file.",

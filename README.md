@@ -81,6 +81,11 @@ whether the model's native function calling is actually engaging.
 - **Jailed workspace.** All file access is confined under `--workspace`;
   `exec` runs there too, with a timeout and a denylist for destructive
   patterns (`rm -rf /`, forks bombs, `dd` to devices, piped shell downloads).
+  `run_code` runs Python in isolated mode (`-I`) with a sanitized environment,
+  POSIX resource limits, and a runtime audit hook that confines file I/O to the
+  workspace (blocking `.harness` writes and generated-script reads), blocks
+  subprocesses, network calls, and FFI (`ctypes`), and enforces the same
+  blocked-pattern and timeout guards.
 - **Error budget.** Three consecutive tool errors ends the run with a
   summary instead of spiraling. `max_steps` (default 12) bounds cost.
 - **Full trace.** Every step — thought, tool, args, result, call path —

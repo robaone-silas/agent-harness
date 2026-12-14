@@ -35,6 +35,11 @@ _ACCOUNTS_FOR_WORDING = _CompletenessWording(
     deferral_subject="document",
     requirement="every listed file must be accounted for")
 
+COMPLETENESS_VERIFIERS = frozenset({
+    _INDEXES_WORDING.verifier_name,
+    _ACCOUNTS_FOR_WORDING.verifier_name,
+})
+
 
 def _empty_list_detail(step_number: int, had_items: bool, checked_word: str) -> str:
     """Not-checked detail for a completeness check with no items left.

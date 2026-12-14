@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from harness import gherkin as gherkin_mod
-from harness import planner
+from harness import planlint, planner
 from harness import verify as verify_mod
 from harness.config import Config
 
@@ -171,12 +171,37 @@ def t_comparison_exemplar_retains_full_requirement():
     check("step 3 then retains each vehicle", any("for each vehicle" in t for t in step3.then))
 
 
+def t_accounts_for_exemplar_and_lint_alignment():
+    from tests.test_plan_shapes import example_plans
+
+    prompt = planner.build_planner_prompt("organize my stuff", ["list_dir"])
+    accounts_clause = '"organization-strategy.md" accounts for the files from step 1'
+    check("accounts_for exemplar present in prompt",
+          "organization-strategy.md" in prompt and accounts_clause in prompt)
+    parsed_accounts = verify_mod.parse_then(accounts_clause)
+    check("exemplar accounts_for clause parses to accounts_for",
+          parsed_accounts is not None and parsed_accounts[0] == "accounts_for",
+          repr(parsed_accounts))
+    check("preserves rule teaches non-repair-shop fields too",
+          "volunteer, role, and shift" in prompt)
+    for task_line, steps in example_plans():
+        if "total.txt" in "\n".join(step.done_when for step in steps):
+            continue
+        errors = [
+            finding for finding in planlint.lint_plan(task_line, steps)
+            if finding.level == "error"
+        ]
+        check(f"exemplar passes planlint without errors: {task_line[:40]}",
+              errors == [], str([(e.step_id, e.code, e.detail) for e in errors]))
+
+
 if __name__ == "__main__":
     for test_function in [t_examples_present_with_intent,
                           t_examples_come_before_task_and_digest_stays_last,
                           t_content_shaped_exemplars_use_attested_clauses,
                           t_compile_exemplar_guards_with_preserves_and_excludes,
                           t_comparison_exemplar_retains_full_requirement,
+                          t_accounts_for_exemplar_and_lint_alignment,
                           t_request_plan_still_works_with_examples]:
         test_function()
     print("\nAll planner example tests passed.")

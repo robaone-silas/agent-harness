@@ -31,7 +31,7 @@ Env vars `HARNESS_MODEL`, `HARNESS_ENDPOINT`, `HARNESS_WORKSPACE` also work.
 python3 eval/run_eval.py --model gemma4:e2b
 ```
 
-Five tiny tasks (write, compute, search, fix, multi-step), each graded by a
+Six tiny tasks (write, compute, search, fix, multi-step, count-with-code), each graded by a
 checker on disk. Watch the `native=` vs `fallback=` counts: they tell you
 whether the model's native function calling is actually engaging.
 
@@ -41,7 +41,10 @@ whether the model's native function calling is actually engaging.
   surfaces and parallel calls. `exec`, `read_file`, `write_file`,
   `append_file`, `edit_file`, `list_dir` — plus `grep_files`, which moves the
   list-and-scan loop into code so the model never handles filenames it
-  hasn't seen (it can't hallucinate what it can't invent).
+  hasn't seen (it can't hallucinate what it can't invent), and `run_code`,
+  which moves a computation into code so the model never has to answer it
+  in prose: the harness runs the Python it supplies and, when asked, writes
+  the exact stdout to a file the verifier can check.
 - **Native tool calling first, text fallback second.** The harness sends
   Ollama-native `tools`; if the model instead emits a
   ` ```toolcall {"name": ..., "arguments": {...}} ``` ` block, the harness
@@ -78,6 +81,11 @@ whether the model's native function calling is actually engaging.
 - **Jailed workspace.** All file access is confined under `--workspace`;
   `exec` runs there too, with a timeout and a denylist for destructive
   patterns (`rm -rf /`, forks bombs, `dd` to devices, piped shell downloads).
+  `run_code` runs Python in isolated mode (`-I`) with a sanitized environment,
+  POSIX resource limits, and a runtime audit hook that confines file I/O to the
+  workspace (blocking `.harness` writes and generated-script reads), blocks
+  subprocesses, network calls, and FFI (`ctypes`), and enforces the same
+  blocked-pattern and timeout guards.
 - **Error budget.** Three consecutive tool errors ends the run with a
   summary instead of spiraling. `max_steps` (default 12) bounds cost.
 - **Full trace.** Every step — thought, tool, args, result, call path —
@@ -95,7 +103,7 @@ harness/
   loop.py              Agent loop: native-first, fallback-second
 tests/test_loop.py     19 assertions, scripted fake model, no Ollama needed
 eval/
-  run_eval.py          5 checkable micro-tasks against a real model
+  run_eval.py          6 checkable micro-tasks against a real model
   tasks.md             What each task measures
 ```
 

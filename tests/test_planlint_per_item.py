@@ -39,7 +39,7 @@ def _per_item_hits(findings):
     ]
 
 
-def t_per_item_clauses_error_with_living_replacements():
+def t_per_item_clauses_error_with_exact_replacement_clause():
     steps = _steps([
         ("I list the files in the workspace", "the output lists the files"),
         ("I read each file from step 1 and write audit-index.md",
@@ -55,18 +55,13 @@ def t_per_item_clauses_error_with_living_replacements():
           hits[0].level == "error", hits[0].level)
     check("per-item aggregate is on step 2", hits[0].step_id == 2,
           str(hits[0].step_id))
-    check("feedback names the indexes replacement",
-          '"audit-index.md" indexes the files from step 1' in hits[0].detail,
-          hits[0].detail)
-    check("feedback names the accounts_for alternative",
-          '"audit-index.md" accounts for the files from step 1'
+    check("feedback gives one exact indexes clause to copy",
+          'Then "audit-index.md" indexes the files from step 1'
           in hits[0].detail, hits[0].detail)
-    check("feedback scopes indexes to generic entries",
-          "generic filename and description entries" in hits[0].detail,
-          hits[0].detail)
-    check("feedback offers the prose route for content-specific entries",
-          "one prose Then" in hits[0].detail
-          and "specific content" in hits[0].detail, hits[0].detail)
+    check("feedback offers no menu of clause forms",
+          "accounts for" not in hits[0].detail, hits[0].detail)
+    check("feedback scopes the fix to this step",
+          "Fix only this step" in hits[0].detail, hits[0].detail)
 
 
 def t_per_item_suppressed_by_completeness_clause():
@@ -230,9 +225,31 @@ def t_per_item_no_listing_step_no_fire():
           f"{[(finding.code, finding.detail) for finding in findings]}")
 
 
+def t_per_item_filenames_only_task_suggests_accounts_for():
+    task = (
+        "Suggest an organization strategy for these documents based only on "
+        "the filenames. Do not read the contents of the files. Write it to org.md."
+    )
+    steps = _steps([
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I write org.md from the filenames in step 1",
+         '"org.md" has one entry for a.txt\n'
+         '"org.md" has one entry for b.txt'),
+    ])
+    findings = planlint.lint_plan(task, steps)
+    hits = _per_item_hits(findings)
+    check("filenames-only per-item plan fires once", len(hits) == 1,
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+    check("filenames-only per-item feedback gives accounts for clause",
+          'Then "org.md" accounts for the files from step 1' in hits[0].detail,
+          hits[0].detail)
+    check("filenames-only per-item feedback does not suggest indexes",
+          "indexes" not in hits[0].detail, hits[0].detail)
+
+
 if __name__ == "__main__":
     for test_fn in [
-        t_per_item_clauses_error_with_living_replacements,
+        t_per_item_clauses_error_with_exact_replacement_clause,
         t_per_item_suppressed_by_completeness_clause,
         t_single_per_item_clause_no_fire,
         t_per_item_has_one_entry_phrasing_errors,
@@ -243,6 +260,7 @@ if __name__ == "__main__":
         t_per_item_has_one_entry_for_each_without_step_ref_no_fire,
         t_single_has_one_entry_clause_no_fire,
         t_per_item_no_listing_step_no_fire,
+        t_per_item_filenames_only_task_suggests_accounts_for,
     ]:
         test_fn()
     print("\nAll per-item planlint tests passed.")

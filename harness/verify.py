@@ -31,7 +31,8 @@ from __future__ import annotations
 from . import verifiers_files, verifiers_completeness, verifiers_records
 from .tools import Jail, Refusal
 from .verifiers_completeness import (
-    _empty_list_detail, _missing_items_detail, _v_accounts_for, _v_indexes)
+    COMPLETENESS_VERIFIERS, _empty_list_detail, _missing_items_detail,
+    _v_accounts_for, _v_indexes)
 from .verifiers_files import (
     _v_contains, _v_contains_exactly, _v_exists, _v_has_lines, _v_not_exists)
 from .verifiers_records import (

@@ -225,6 +225,86 @@ def t_per_item_no_listing_step_no_fire():
           f"{[(finding.code, finding.detail) for finding in findings]}")
 
 
+def t_per_item_segments_joined_into_one_clause_error():
+    # Issue #89 field shape: three per-item segments joined into one
+    # Then clause counted as one clause and stayed under the threshold.
+    task = (
+        "Create docs-index.md with one entry per document in this workspace: "
+        "the exact filename and a one-line description of what the document "
+        "is about. Do not change the source documents."
+    )
+    steps = _steps([
+        ("I list the files in the workspace",
+         "the output lists api-notes.md, deploy.md, and setup.md"),
+        ("I read api-notes.md, deploy.md, and setup.md and write "
+         "docs-index.md with one entry per document",
+         '"docs-index.md" has one entry for api-notes.md, one entry for '
+         'deploy.md, and one entry for setup.md'),
+    ])
+    findings = planlint.lint_plan(task, steps)
+    hits = _per_item_hits(findings)
+    check("joined per-item segments fire once", len(hits) == 1,
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+    check("joined per-item segments are a retryable error",
+          hits[0].level == "error", hits[0].level)
+    check("joined per-item feedback names the indexes replacement",
+          '"docs-index.md" indexes the files from step 1' in hits[0].detail,
+          hits[0].detail)
+
+
+def t_per_item_files_packed_into_one_entry_clause_error():
+    # Issue #89, the other step of the same field plan: one "has one
+    # entry for" segment whose file list names all three documents.
+    task = (
+        "Create docs-index.md with one entry per document in this workspace: "
+        "the exact filename and a one-line description of what the document "
+        "is about. Do not change the source documents."
+    )
+    steps = _steps([
+        ("I list the files in the workspace",
+         "the output lists api-notes.md, deploy.md, and setup.md"),
+        ("I read api-notes.md, deploy.md, and setup.md and write "
+         "docs-index.md with one entry per document",
+         '"docs-index.md" has one entry for api-notes.md, deploy.md, and '
+         'setup.md, and each entry contains the exact filename and a '
+         'one-line description of what the document is about'),
+    ])
+    findings = planlint.lint_plan(task, steps)
+    hits = _per_item_hits(findings)
+    check("files packed into one entry clause fire once", len(hits) == 1,
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+    check("packed-files feedback names the indexes replacement",
+          '"docs-index.md" indexes the files from step 1' in hits[0].detail,
+          hits[0].detail)
+
+
+def t_per_item_contains_segments_joined_into_one_clause_error():
+    steps = _steps([
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I read each file from step 1 and write audit-index.md",
+         '"audit-index.md" contains an entry for "a.txt", an entry for '
+         '"b.txt", and an entry for "c.txt"'),
+    ])
+    findings = planlint.lint_plan(_PER_ITEM_TASK, steps)
+    hits = _per_item_hits(findings)
+    check("joined contains-entry segments fire once", len(hits) == 1,
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+
+
+def t_aggregate_count_clause_no_fire():
+    # The aggregate count claim recorded before issue #89 stays below
+    # the threshold: it names no file per item, joined or otherwise.
+    steps = _steps([
+        ("I list the files in the workspace", "the output lists the files"),
+        ("I read each file from step 1 and write audit-index.md",
+         '"audit-index.md" has three entries, one for each file from step 1'),
+    ])
+    findings = planlint.lint_plan(_PER_ITEM_TASK, steps)
+    check("aggregate count clause: rule silent",
+          _per_item_hits(findings) == [],
+          f"{[(finding.code, finding.detail) for finding in findings]}")
+
+
 def t_per_item_filenames_only_task_suggests_accounts_for():
     task = (
         "Suggest an organization strategy for these documents based only on "
@@ -260,6 +340,10 @@ if __name__ == "__main__":
         t_per_item_has_one_entry_for_each_without_step_ref_no_fire,
         t_single_has_one_entry_clause_no_fire,
         t_per_item_no_listing_step_no_fire,
+        t_per_item_segments_joined_into_one_clause_error,
+        t_per_item_files_packed_into_one_entry_clause_error,
+        t_per_item_contains_segments_joined_into_one_clause_error,
+        t_aggregate_count_clause_no_fire,
         t_per_item_filenames_only_task_suggests_accounts_for,
     ]:
         test_fn()

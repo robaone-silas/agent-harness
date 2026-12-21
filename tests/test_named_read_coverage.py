@@ -218,6 +218,81 @@ def t_marcus_plan_recovers_after_the_pushback():
         shutil.rmtree(workspace_directory)
 
 
+def t_only_filename_shaped_mentions_are_named_reads():
+    wordings_and_real_file = [
+        ('I read notes.txt and look for "TODO" markers', "notes.txt"),
+        ("I read config.yaml, e.g. the database section", "config.yaml"),
+        ("I read v1.2 release notes in CHANGELOG.md", "CHANGELOG.md"),
+    ]
+    for wording, real_file in wordings_and_real_file:
+        read_step = planner.PlanStep(
+            id=1, instruction=wording, done_when="the output shows it",
+            output_path=".harness/runs/X/step-01.md")
+        gate = planner._grounding_gate(read_step, [read_step])
+        check(f"gate is built for {real_file}", gate is not None)
+        feedback = gate([read_call(real_file)])
+        check(f"reading {real_file} clears the gate: {wording!r}",
+              feedback is None, feedback or "")
+
+    spaced_name_step = planner.PlanStep(
+        id=1, instruction='I read "meeting notes.txt" and agenda.md',
+        done_when="the output shows both files",
+        output_path=".harness/runs/X/step-01.md")
+    feedback = planner._grounding_gate(
+        spaced_name_step, [spaced_name_step])([read_call("agenda.md")])
+    check("a quoted filename with a space is still a named read",
+          feedback is not None and "meeting notes.txt" in feedback,
+          feedback or "")
+
+
+def _two_step_read_plan():
+    gather_step = planner.PlanStep(
+        id=1, instruction="I list the files in the workspace",
+        done_when="the list is recorded", status="done",
+        output_path=".harness/runs/X/step-01.md")
+    read_step = planner.PlanStep(
+        id=2, instruction='I read "inventory.csv"',
+        done_when="the output shows the stock",
+        output_path=".harness/runs/X/step-02.md")
+    return read_step, [gather_step, read_step]
+
+
+def t_named_read_coverage_pushes_back_before_unread_prior_output():
+    read_step, plan_steps = _two_step_read_plan()
+    gate = planner._grounding_gate(read_step, plan_steps)
+    first_feedback = gate([])
+    check("first pushback is the named-read coverage stage",
+          first_feedback is not None
+          and "inventory.csv" in first_feedback
+          and "output of the earlier step" not in first_feedback,
+          first_feedback or "")
+    second_feedback = gate([read_call("inventory.csv")])
+    check("once the named file is read, the prior-output stage follows",
+          second_feedback is not None
+          and ".harness/runs/X/step-01.md" in second_feedback
+          and "output of the earlier step" in second_feedback,
+          second_feedback or "")
+    both_read_feedback = gate([read_call(".harness/runs/X/step-01.md"),
+                               read_call("inventory.csv")])
+    check("reading the prior output then the named file clears the gate",
+          both_read_feedback is None, both_read_feedback or "")
+
+
+def t_ignored_coverage_pushback_spends_the_cap_on_coverage():
+    """Deliberate ordering (issue 79): coverage is the more specific
+    instruction, so a model that ignores it gets coverage again and
+    the loop's two-pushback cap is spent before the prior-output
+    stage speaks. Change this test only with a decision to reorder."""
+    read_step, plan_steps = _two_step_read_plan()
+    gate = planner._grounding_gate(read_step, plan_steps)
+    pushbacks = [gate([]), gate([])]
+    check("both capped pushbacks are named-read coverage",
+          all(feedback is not None and "inventory.csv" in feedback
+              and "output of the earlier step" not in feedback
+              for feedback in pushbacks),
+          str(pushbacks))
+
+
 if __name__ == "__main__":
     for test_function in [
             t_under_read_first_step_is_pushed_back_naming_unread_files,
@@ -226,6 +301,9 @@ if __name__ == "__main__":
             t_named_file_read_by_an_earlier_step_counts,
             t_producing_step_keeps_its_existing_gate_only,
             t_listing_step_gets_no_named_read_gate,
-            t_marcus_plan_recovers_after_the_pushback]:
+            t_marcus_plan_recovers_after_the_pushback,
+            t_only_filename_shaped_mentions_are_named_reads,
+            t_named_read_coverage_pushes_back_before_unread_prior_output,
+            t_ignored_coverage_pushback_spends_the_cap_on_coverage]:
         test_function()
     print("\nAll named-read coverage tests passed.")

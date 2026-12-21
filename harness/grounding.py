@@ -102,6 +102,22 @@ def _missing_covers_feedback(targets: list[str], missing_items: list[str]) -> st
             f"why in one sentence.")
 
 
+_FILENAME_EXTENSION = _re.compile(r"\.[A-Za-z][\w-]*$")
+_DOTTED_ABBREVIATION = _re.compile(r"(?:[A-Za-z]\.)+[A-Za-z]")
+
+
+def _is_filename_shaped(mention: str, quoted: bool) -> bool:
+    """A mention a read_file call could open: it ends in a letter-led
+    extension, and a bare one has no spaces and is not a dotted
+    abbreviation such as "e.g". Quoted prose ("TODO") and version
+    numbers ("v1.2") fail the extension test."""
+    if not _FILENAME_EXTENSION.search(mention):
+        return False
+    if quoted:
+        return True
+    return not _DOTTED_ABBREVIATION.fullmatch(mention)
+
+
 def _named_read_sources(step: PlanStep) -> list[str]:
     """Files a pure read step names in its When, sorted.
 
@@ -109,14 +125,21 @@ def _named_read_sources(step: PlanStep) -> list[str]:
     makes a checkable promise even when its Then attests. A step
     that also produces a deliverable is left to its existing checks:
     its When names the deliverable beside the sources, and telling
-    the two apart from the instruction alone is guesswork."""
-    from .planlint_text import _mentions, _PRODUCE_VERB, _READ_VERB
+    the two apart from the instruction alone is guesswork. Only
+    filename-shaped mentions count, because each one becomes a
+    pushback demanding a read: a quoted search term or an
+    abbreviation would cost a small model a turn for nothing."""
+    from .planlint_text import _BARE_PATH, _PRODUCE_VERB, _QUOTED, _READ_VERB
     instruction = step.instruction or ""
     if not _READ_VERB.search(instruction):
         return []
     if _PRODUCE_VERB.search(instruction):
         return []
-    return sorted(_mentions(instruction))
+    quoted_names = {match.group(1).strip() for match in _QUOTED.finditer(instruction)}
+    bare_names = {match.group(1).rstrip(".") for match in _BARE_PATH.finditer(instruction)}
+    named_files = {name for name in quoted_names if _is_filename_shaped(name, quoted=True)}
+    named_files |= {name for name in bare_names if _is_filename_shaped(name, quoted=False)}
+    return sorted(named_files)
 
 
 def _missing_named_reads_feedback(step: PlanStep, missing_sources: list[str]) -> str:

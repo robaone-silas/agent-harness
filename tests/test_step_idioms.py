@@ -39,43 +39,79 @@ def t_parts_order_task_matches_the_shortfall_idiom():
 
 
 def t_shortfall_idiom_names_the_comparison_and_the_in_stock_case():
-    idiom = next(found for found in suggestions.SUGGESTIONS
-                 if found["id"] == "order-only-the-shortfall")
+    idiom = next(
+        found for found in suggestions.SUGGESTIONS
+        if found["id"] == "order-only-the-shortfall"
+    )
     check("the idiom gives the right comparison",
-          "needed > in_stock" in idiom["body"], idiom["body"])
+        "needed > in_stock" in idiom["body"], idiom["body"])
     check("the idiom names the inverted comparison to avoid",
-          "never `in_stock > 0`" in idiom["body"], idiom["body"])
+        "never `in_stock > 0`" in idiom["body"], idiom["body"])
 
 
 def t_compare_step_prompt_carries_the_idiom():
     compare_step = PlanStep(
-        id=3, instruction="I compare the needs from step 1 against the stock "
-                          "from step 2 and write parts-order-list.txt",
-        done_when='"parts-order-list.txt" exists')
+        id=3,
+        instruction="I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+        done_when='"parts-order-list.txt" exists',
+    )
     prompt = step_prompt._step_prompt(
-        PARTS_ORDER_TASK, compare_step, [compare_step], ["parts-order-list.txt"],
-        "", False, "")
+        PARTS_ORDER_TASK, compare_step, [compare_step], ["parts-order-list.txt"], "", False, ""
+    )
     check("the compare step's prompt carries the shortfall idiom",
-          "order only what stock cannot cover" in prompt, prompt[-1200:])
+        "order only what stock cannot cover" in prompt, prompt[-1200:])
 
 
 def t_read_step_prompt_has_no_idiom():
-    read_step = PlanStep(id=1, instruction='I read "parts-inventory.csv"',
-                         done_when="the output shows the stock")
+    read_step = PlanStep(
+        id=1,
+        instruction='I read "parts-inventory.csv"',
+        done_when="the output shows the stock",
+    )
     prompt = step_prompt._step_prompt(
-        PARTS_ORDER_TASK, read_step, [read_step], [], "", False, "")
+        PARTS_ORDER_TASK, read_step, [read_step], [], "", False, ""
+    )
     check("a pure read step gets no idiom block",
-          "Known idioms" not in prompt, prompt[-600:])
+        "Known idioms" not in prompt, prompt[-600:])
+
+
+def t_unrelated_to_order_phrase_does_not_match():
+    matches = suggestions.for_task(
+        "Sort the sections to order them by date and explain how to order files."
+    )
+    matched_ids = [found["id"] for found in matches]
+    check("generic 'to order' phrasing does not trigger the shortfall idiom",
+        "order-only-the-shortfall" not in matched_ids, str(matched_ids))
+
+
+def t_domain_shortfall_phrases_match():
+    for phrase in ("parts to order", "items to order", "need to order", "order list"):
+        matches = suggestions.for_task(f"Write a file showing the {phrase}.")
+        matched_ids = [found["id"] for found in matches]
+        check(f"domain phrase {phrase!r} matches shortfall idiom",
+            "order-only-the-shortfall" in matched_ids, str(matched_ids))
+
+
+def t_shortfall_idiom_does_not_hardcode_repair_job_layout():
+    idiom = next(
+        found for found in suggestions.SUGGESTIONS
+        if found["id"] == "order-only-the-shortfall"
+    )
+    check("the idiom does not hardcode per-job rows",
+        "Write every job with its part" not in idiom["body"], idiom["body"])
 
 
 def t_unrelated_task_adds_nothing():
-    write_step = PlanStep(id=1, instruction='I write "hello.txt"',
-                          done_when='"hello.txt" exists')
+    write_step = PlanStep(
+        id=1,
+        instruction='I write "hello.txt"',
+        done_when='"hello.txt" exists',
+    )
     prompt = step_prompt._step_prompt(
-        "Write hello to hello.txt", write_step, [write_step], ["hello.txt"],
-        "", False, "")
+        "Write hello to hello.txt", write_step, [write_step], ["hello.txt"], "", False, ""
+    )
     check("a task matching no idiom gets no idiom block",
-          "Known idioms" not in prompt, prompt[-600:])
+        "Known idioms" not in prompt, prompt[-600:])
 
 
 if __name__ == "__main__":
@@ -84,6 +120,9 @@ if __name__ == "__main__":
             t_shortfall_idiom_names_the_comparison_and_the_in_stock_case,
             t_compare_step_prompt_carries_the_idiom,
             t_read_step_prompt_has_no_idiom,
+            t_unrelated_to_order_phrase_does_not_match,
+            t_domain_shortfall_phrases_match,
+            t_shortfall_idiom_does_not_hardcode_repair_job_layout,
             t_unrelated_task_adds_nothing]:
         test_function()
     print("\nAll step idiom tests passed.")

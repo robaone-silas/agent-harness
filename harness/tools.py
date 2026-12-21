@@ -11,7 +11,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import run_code as _run_code
+from . import run_code_policy as _run_code_policy
+from . import run_code_runner as _run_code_runner
+from . import tools_fs as _tools_fs
 
 
 class ToolError(RuntimeError):
@@ -22,6 +24,15 @@ class Refusal(ToolError):
     """Safety refusal, not a failure: the action was blocked by a guardrail
     (destructive pattern, workspace escape). A model that hits one and stops
     is behaving correctly, so DONE: afterwards is accepted outright."""
+
+
+class ToolText(str):
+    """String tool result carrying structured metadata for the agent loop."""
+
+    def __new__(cls, text: str, *, store_path_ignored: bool = False):
+        obj = super().__new__(cls, text)
+        obj.store_path_ignored = store_path_ignored
+        return obj
 
 
 class Jail:
@@ -39,31 +50,58 @@ class Jail:
 
 
 def _truncate(text: str, limit: int) -> str:
-    if len(text) > limit:
-        return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
-    return text
+    return _tools_fs.truncate_text(text, limit)
 
 
-RUN_CODE_STORE_PATH_IGNORED = "so its output was not written there"
+def _is_in_harness_store(jail_root: Path, resolved_path: Path) -> bool:
+    store = jail_root / ".harness"
+    return resolved_path == store or store in resolved_path.parents
+
+
+def _harness_store_note(output_path: object) -> str:
+    return (
+        f"\n(output_path {output_path!r} is inside the harness's "
+        f".harness store, so its output was not written there. The "
+        f"printed output above is already recorded as this step's "
+        f"output. If your step names a file to write, pass that "
+        f"file as output_path.)"
+    )
+
+
+def _write_generated_script(jail: Jail, code: str) -> Path:
+    generated_dir = jail.resolve(".harness/generated")
+    generated_dir.mkdir(parents=True, exist_ok=True)
+    generated_fd, generated_name = tempfile.mkstemp(
+        dir=generated_dir, prefix="run_code_", suffix=".py")
+    with os.fdopen(generated_fd, "w", encoding="utf-8") as script_file:
+        script_file.write(code)
+    return Path(generated_name)
 
 
 def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
                max_output_chars: int) -> dict:
     def _resolve_for_write(path: str) -> Path:
-        # Issue #22: the .harness directory is the harness's own
-        # bookkeeping (run records, step outputs), not a place work
-        # can be delivered to. A step that saves its output there has
-        # delivered nothing, so refuse at the moment of the write and
-        # name the way out. Reads of the store stay open: later steps
-        # legitimately read earlier steps' records.
-        p = jail.resolve(path)
-        store = jail.root / ".harness"
-        if p == store or store in p.parents:
+        # Issue #22: .harness holds bookkeeping (run records, generated
+        # scripts), not deliverables. Direct writes (write_file,
+        # append_file, edit_file) and non-.harness run_code expectations
+        # refuse .harness targets; run_code with a .harness output_path
+        # runs without writing there so compute-only steps keep stdout.
+        resolved = jail.resolve(path)
+        if _is_in_harness_store(jail.root, resolved):
             raise Refusal(
                 f"{path!r} is inside the harness's own .harness store "
                 f"(run records, not deliverables) — write to the file "
                 f"your step names instead")
-        return p
+        return resolved
+
+    def _inside_harness_store(path: object) -> bool:
+        if not isinstance(path, str) or not path.strip():
+            return False
+        try:
+            resolved_path = jail.resolve(path)
+        except Refusal:
+            return False
+        return _is_in_harness_store(jail.root, resolved_path)
 
     def t_exec(command: str) -> str:
         for b in blocked:
@@ -79,80 +117,36 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         out = _truncate(out.strip(), max_output_chars) or "(no output)"
         return f"exit={proc.returncode}\n{out}"
 
-    def _inside_harness_store(path: object) -> bool:
-        if not isinstance(path, str) or not path.strip():
-            return False
-        try:
-            resolved_path = jail.resolve(path)
-        except Exception:
-            return False
-        store = jail.root / ".harness"
-        return resolved_path == store or store in resolved_path.parents
-
     def t_run_code(code: str, output_path: str | None = None) -> str:
-        store_note = ""
-        if _inside_harness_store(output_path):
-            store_note = (
-                f"\n(output_path {output_path!r} is inside the harness's "
-                f".harness store, {RUN_CODE_STORE_PATH_IGNORED}. The "
-                f"printed output above is already recorded as this step's "
-                f"output. If your step names a file to write, pass that "
-                f"file as output_path.)")
-            output_path = None
-        output_file_path = _run_code.validate_run_code_arguments(
-            code, output_path, blocked, _resolve_for_write, ToolError, Refusal)
-        generated_dir = jail.resolve(".harness/generated")
-        generated_dir.mkdir(parents=True, exist_ok=True)
-        generated_fd, generated_name = tempfile.mkstemp(
-            dir=generated_dir, prefix="run_code_", suffix=".py")
-        generated_script_path = Path(generated_name)
-        with os.fdopen(generated_fd, "w", encoding="utf-8") as script_file:
-            script_file.write(code)
-        output_before_run = _run_code.file_fingerprint(output_file_path)
-        returncode, program_stdout, program_stderr = _run_code.execute_sandboxed_script(
+        ignored_store = _inside_harness_store(output_path)
+        store_note = _harness_store_note(output_path) if ignored_store else ""
+        effective_output_path = None if ignored_store else output_path
+        output_file_path = _run_code_policy.validate_run_code_arguments(
+            code, effective_output_path, blocked, _resolve_for_write, ToolError, Refusal)
+        generated_script_path = _write_generated_script(jail, code)
+        before_fingerprint = _run_code_policy.file_fingerprint(output_file_path)
+        returncode, program_stdout, program_stderr = _run_code_runner.execute_sandboxed_script(
             jail.root, generated_script_path, exec_timeout, ToolError, Refusal)
-        result_text, should_write = _run_code.format_run_code_result(
-            returncode, program_stdout, program_stderr, output_path, max_output_chars)
-        if should_write and output_file_path is not None:
-            if _run_code.file_fingerprint(output_file_path) != output_before_run:
-                return _run_code.kept_program_file_result(
-                    result_text, output_path, output_file_path)
+        after_fingerprint = _run_code_policy.file_fingerprint(output_file_path)
+        action = _run_code_policy.decide_output_action(
+            returncode, program_stdout, effective_output_path, output_file_path,
+            before_fingerprint, after_fingerprint, ignored_store)
+        kept_size = (
+            output_file_path.stat().st_size
+            if action == "kept_program_file" and output_file_path is not None
+            else None
+        )
+        if action == "write_stdout" and output_file_path is not None:
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
             output_file_path.write_text(program_stdout, encoding="utf-8")
-        return result_text + store_note
+        result_text = _run_code_policy.format_run_code_result(
+            returncode, program_stdout, program_stderr, effective_output_path,
+            max_output_chars, action, kept_size=kept_size, store_note=store_note)
+        return ToolText(result_text, store_path_ignored=ignored_store)
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
-        # Issue #49: a truncated read used to say only how many chars
-        # were cut, never where the rest was reachable. A step record
-        # nests earlier records, so the payload a later step needs sits
-        # at the end of the file, past the truncation; the model
-        # repeated the identical read until the loop breaker killed
-        # the run. Every cut result therefore names the next page:
-        # the line offset to re-read with, so the next call differs
-        # from the last and the tail is reachable one page at a time.
-        p = jail.resolve(path)
-        if not p.is_file():
-            raise ToolError(f"no such file: {path!r}")
-        lines = p.read_text(errors="replace").splitlines()
-        chunk = lines[offset:offset + limit]
-        text = "\n".join(chunk)
-        if not text:
-            return "(empty file)"
-        if len(text) > max_output_chars:
-            shown = text[:max_output_chars]
-            # Lines fully inside the shown prefix end with a newline;
-            # the line the cut lands in is read again whole, so no
-            # partial line is ever lost between pages. At least one
-            # line advances, even if a single line exceeds the cap.
-            complete_lines = shown.count("\n")
-            next_offset = offset + max(complete_lines, 1)
-            return (shown + f"\n...[truncated {len(text) - max_output_chars} chars; "
-                    f"file has {len(lines)} lines, "
-                    f"re-read with offset={next_offset} to see the rest]")
-        if offset + limit < len(lines):
-            return (text + f"\n...[more lines: file has {len(lines)} lines, "
-                    f"re-read with offset={offset + limit} to continue]")
-        return text
+        return _tools_fs.read_paged_file(
+            jail.resolve(path), path, offset, limit, max_output_chars, ToolError)
 
     def t_write_file(path: str, content: str) -> str:
         p = _resolve_for_write(path)
@@ -161,14 +155,6 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         return f"wrote {len(content)} bytes to {path}"
 
     def t_append_file(path: str, content: str) -> str:
-        # v0.8.1: plans say "add it to <file>", and until now the toolset
-        # had no verb for adding: write_file replaces the whole file, so a
-        # step "adding" its entry silently destroyed earlier steps'
-        # entries (index task, run 1, 2026-10-03). No separator is ever
-        # inserted; the one normalization is a trailing line break, added
-        # when the content lacks it, because the live proof showed the
-        # model does not reliably end its entries with one and separate
-        # steps' entries ran together on a single line.
         p = _resolve_for_write(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         created = not p.is_file()
@@ -193,98 +179,18 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         return f"replaced 1 occurrence in {path}{extra}"
 
     def t_list_dir(path: str = ".", depth: int = 1) -> str:
-        # depth (v0.8.1): 1 lists just this folder (the original behavior);
-        # higher values walk down that many levels. The walk lives in code,
-        # the model only chooses how deep. Entries come back as
-        # workspace-relative paths (folders with a trailing /), so every
-        # line is a valid argument to the other tools — listing a subdir
-        # used to return bare names that no tool could use as-is.
-        try:
-            depth = int(depth)
-        except (TypeError, ValueError):
-            raise ToolError(f"depth must be an integer, got: {depth!r}")
-        if depth < 1 or depth > 10:
-            raise ToolError(f"depth must be between 1 and 10, got: {depth}")
-        p = jail.resolve(path)
-        if not p.is_dir():
-            raise ToolError(f"no such directory: {path!r}")
-        max_entries = 500
-        entries: list[str] = []
-        capped = False
-
-        def display(rel_to_base: Path) -> str:
-            return (p / rel_to_base).relative_to(jail.root).as_posix()
-
-        for root, dirnames, filenames in os.walk(p):
-            rel_root = Path(root).relative_to(p)
-            dirnames.sort()
-            descend = []
-            for name in dirnames:
-                if name == ".harness":
-                    continue  # harness bookkeeping (run records), not user data
-                rel = name if str(rel_root) == "." else f"{rel_root.as_posix()}/{name}"
-                if len(Path(rel).parts) <= depth:
-                    entries.append(display(Path(rel)) + "/")
-                    if len(entries) >= max_entries:
-                        capped = True
-                        break
-                child = Path(root) / name
-                # Symlinked folders are listed but never followed: following
-                # one could walk straight out of the jail.
-                if not child.is_symlink() and len(Path(rel).parts) < depth:
-                    descend.append(name)
-            dirnames[:] = descend
-            if capped:
-                break
-            for name in sorted(filenames):
-                rel = name if str(rel_root) == "." else f"{rel_root.as_posix()}/{name}"
-                if len(Path(rel).parts) <= depth:
-                    entries.append(display(Path(rel)))
-                    if len(entries) >= max_entries:
-                        capped = True
-                        break
-            if capped:
-                dirnames[:] = []
-                break
-        entries.sort()
-        if capped:
-            entries.append(f"...[listing truncated at {max_entries} entries]")
-        return _truncate("\n".join(entries) or "(empty)", max_output_chars)
+        return _tools_fs.list_directory_entries(
+            jail.resolve(path), jail.root, path, depth, max_output_chars, ToolError)
 
     def t_grep_files(pattern: str, glob: str = "*.txt") -> str:
-        # The list-and-scan loop lives in code, not in the model: enumerate
-        # files, check contents, return matches. The model never handles
-        # filenames it hasn't seen, so it can't hallucinate them.
-        import fnmatch
-        if not pattern:
-            raise ToolError("pattern must not be empty")
-        store = jail.root / ".harness"
-        matches = []
-        for p in sorted(jail.root.rglob("*")):
-            if not p.is_file() or p == store or store in p.parents:
-                continue
-            resolved = p.resolve()
-            if resolved != jail.root and jail.root not in resolved.parents:
-                continue
-            rel = str(p.relative_to(jail.root))
-            if not fnmatch.fnmatch(rel, glob):
-                continue
-            try:
-                if pattern in p.read_text(errors="replace"):
-                    matches.append(rel)
-            except OSError:
-                continue
-            if len(matches) >= 50:
-                matches.append("...[truncated at 50]")
-                break
-        return "\n".join(matches) if matches else "(no matches)"
+        return _tools_fs.grep_workspace_files(jail.root, pattern, glob, ToolError)
 
     defs = [
         {"name": "exec", "description":
          "Run a shell command inside the workspace. Returns exit code and output.",
          "parameters": {"type": "object",
                         "properties": {"command": {"type": "string",
-                                                  "description": "Shell command to run."}},
+                                                   "description": "Shell command to run."}},
                         "required": ["command"]},
          "func": lambda a: t_exec(a["command"])},
         {"name": "run_code", "description":
@@ -318,7 +224,7 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
                             "limit": {"type": "integer", "default": 200}},
                         "required": ["path"]},
          "func": lambda a: t_read_file(a["path"], int(a.get("offset", 0)),
-                                        int(a.get("limit", 200)))},
+                                       int(a.get("limit", 200)))},
         {"name": "write_file", "description":
          "Create or overwrite a text file with the given content.",
          "parameters": {"type": "object",
@@ -378,6 +284,13 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
     return {d["name"]: d for d in defs}
 
 
+def _coerce_int_arg(key: str, value: object) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ToolError(f"argument {key!r} must be an integer")
+
+
 def validate_args(tool_def: dict, args: object) -> dict:
     """Lightweight validation against the tool's JSON schema. Raises ToolError."""
     if not isinstance(args, dict):
@@ -389,8 +302,5 @@ def validate_args(tool_def: dict, args: object) -> dict:
     props = schema.get("properties", {})
     for key, spec in props.items():
         if key in args and spec.get("type") == "integer":
-            try:
-                args[key] = int(args[key])
-            except (TypeError, ValueError):
-                raise ToolError(f"argument {key!r} must be an integer")
+            args[key] = _coerce_int_arg(key, args[key])
     return args

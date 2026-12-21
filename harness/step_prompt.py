@@ -17,8 +17,11 @@ from . import suggestions as _suggestions
 from .plan_model import PlanStep
 
 _WORKING_STEP = _re.compile(
-    r"\b(?:writ\w*|creat\w*|compil\w*|compar\w*|comput\w*|calculat\w*|"
-    r"generat\w*|determin\w*|produc\w*|build\w*|make|makes|making)\b",
+    r"\b(?:writ\w*|creat\w*|compil\w*|compar(?:e|es|ed|ing)|"
+    r"comput(?:e|es|ed|ing|ation)|calculat(?:e|es|ed|ing|ion)|"
+    r"reconcil(?:e|es|ed|ing)|subtract(?:s|ed|ing)?|"
+    r"total(?:s|ed|ing)?|sum|sums|summing|shortfall|"
+    r"generat\w*|determin(?:e|es|ed|ing)|produc\w*|build\w*|make|makes|making)\b",
     _re.IGNORECASE,
 )
 

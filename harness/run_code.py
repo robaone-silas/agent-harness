@@ -1,21 +1,11 @@
-"""Validation, formatting, and isolated execution sandbox for run_code."""
+"""Isolated execution sandbox child entrypoint for run_code."""
 from __future__ import annotations
 
 import errno
 import os
-import signal
-import subprocess
 import sys
 import types
 from pathlib import Path
-
-try:
-    import resource as _resource
-except ImportError:
-    _resource = None
-
-
-_SANDBOX_FILE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BLOCKED_EVENTS = frozenset({
     "os.system",
@@ -82,173 +72,6 @@ _DIR_FD_BY_EVENT = {
 }
 
 _ALLOWED_DEVICE_READS = frozenset({"/dev/urandom", "/dev/null"})
-
-
-def truncate_output(text: str, limit: int) -> str:
-    if len(text) > limit:
-        return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
-    return text
-
-
-def validate_run_code_arguments(
-    code: object,
-    output_path: object,
-    blocked: tuple[str, ...],
-    resolve_for_write,
-    tool_error_cls: type[Exception],
-    refusal_cls: type[Exception],
-) -> Path | None:
-    if not isinstance(code, str) or not code.strip():
-        raise tool_error_cls("code must be a non-empty string")
-    if output_path is not None:
-        if not isinstance(output_path, str):
-            raise tool_error_cls("output_path must be a string")
-        if not output_path.strip():
-            raise tool_error_cls("output_path must not be blank")
-    for blocked_pattern in blocked:
-        if blocked_pattern in code:
-            raise refusal_cls(f"blocked command pattern: {blocked_pattern!r}")
-    if output_path is None:
-        return None
-    output_file_path = resolve_for_write(output_path)
-    if output_file_path.is_dir():
-        raise tool_error_cls(f"output_path {output_path!r} is a directory")
-    return output_file_path
-
-
-def sanitized_environment() -> dict[str, str]:
-    environment = {
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "PYTHONUTF8": "1",
-    }
-    if os.name == "nt" and "SYSTEMROOT" in os.environ:
-        environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
-    return environment
-
-
-def format_run_code_result(
-    returncode: int,
-    stdout: str,
-    stderr: str,
-    output_path: str | None,
-    max_output_chars: int,
-) -> tuple[str, bool]:
-    combined_output = truncate_output((stdout + stderr).strip(), max_output_chars) or "(no output)"
-    result_text = f"exit={returncode}\n{combined_output}"
-    if output_path is None:
-        return result_text, False
-    if returncode != 0:
-        return result_text + "\n(no output file written: the program failed)", False
-    if not stdout:
-        return result_text + "\n(no output file written: the program printed nothing)", False
-    return result_text + f"\nwrote {len(stdout)} bytes to {output_path}", True
-
-
-def file_fingerprint(file_path: Path | None) -> tuple | None:
-    """Enough of a file's state to tell whether a program changed it."""
-    if file_path is None or not file_path.is_file():
-        return None
-    file_stat = file_path.stat()
-    return (file_stat.st_mtime_ns, file_stat.st_size, file_path.read_bytes())
-
-
-def kept_program_file_result(result_text: str, output_path: str,
-                             output_file_path: Path) -> str:
-    """The program wrote output_path itself: its file is the result.
-
-    Writing stdout over it would replace the program's work with
-    whatever it printed, usually a status line such as "written to
-    order.txt" (field failure, Marcus parts order, 2026-12-21)."""
-    status_text = result_text.rsplit("\nwrote ", 1)[0]
-    kept_size = output_file_path.stat().st_size
-    return (status_text + f"\nkept {output_path} as your program wrote it "
-            f"({kept_size} bytes); its printed output was not written "
-            f"over that file")
-
-
-def _apply_single_rlimit(limit_name: str, target_value: int) -> None:
-    resource_id = getattr(_resource, limit_name, None)
-    if resource_id is None:
-        return
-    _, hard_limit = _resource.getrlimit(resource_id)
-    bounded_value = target_value
-    if hard_limit != _resource.RLIM_INFINITY:
-        bounded_value = min(target_value, hard_limit)
-    _resource.setrlimit(resource_id, (bounded_value, bounded_value))
-
-
-def _build_resource_limiter(exec_timeout: int):
-    if _resource is None or os.name != "posix":
-        return None
-    cpu_limit_seconds = max(int(exec_timeout) + 1, 1)
-
-    def apply_limits() -> None:
-        _apply_single_rlimit("RLIMIT_CPU", cpu_limit_seconds)
-        _apply_single_rlimit("RLIMIT_FSIZE", _SANDBOX_FILE_LIMIT_BYTES)
-
-    return apply_limits
-
-
-def _kill_timed_out_process(process: subprocess.Popen[str]) -> None:
-    if os.name != "posix":
-        process.kill()
-        process.communicate()
-        return
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        if process.poll() is None:
-            raise
-    process.communicate()
-
-
-def execute_sandboxed_script(
-    jail_root: Path,
-    script_path: Path,
-    exec_timeout: int,
-    tool_error_cls: type[Exception],
-    refusal_cls: type[Exception],
-) -> tuple[int, str, str]:
-    read_fd, write_fd = os.pipe()
-    command = [
-        sys.executable,
-        "-I",
-        str(Path(__file__).resolve()),
-        str(jail_root),
-        str(script_path),
-        str(write_fd),
-    ]
-    process = subprocess.Popen(
-        command,
-        cwd=str(jail_root),
-        env=sanitized_environment(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        pass_fds=(write_fd,),
-        start_new_session=(os.name == "posix"),
-        preexec_fn=_build_resource_limiter(exec_timeout),
-    )
-    os.close(write_fd)
-    try:
-        stdout, stderr = process.communicate(timeout=exec_timeout)
-    except subprocess.TimeoutExpired:
-        _kill_timed_out_process(process)
-        os.close(read_fd)
-        raise tool_error_cls(f"command timed out after {exec_timeout}s")
-    refusal_chunks: list[bytes] = []
-    while True:
-        chunk = os.read(read_fd, 4096)
-        if not chunk:
-            break
-        refusal_chunks.append(chunk)
-    os.close(read_fd)
-    refusal_message = b"".join(refusal_chunks).decode("utf-8", errors="replace").strip()
-    if refusal_message:
-        raise refusal_cls(refusal_message)
-    return process.returncode, stdout or "", stderr or ""
 
 
 def _is_under_directory(path: Path, root: Path) -> bool:
@@ -403,6 +226,23 @@ def _close_refusal_fd(refusal_fd: int) -> None:
             sys.stderr.write(f"sandbox refusal pipe close error: {exc}\n")
 
 
+def _allowed_read_roots() -> tuple[Path, ...]:
+    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    return tuple(Path(prefix).resolve() for prefix in prefixes if prefix)
+
+
+def _execute_compiled_code(compiled, refusal_fd: int) -> SystemExit | None:
+    main_module = types.ModuleType("__main__")
+    sys.modules["__main__"] = main_module
+    try:
+        exec(compiled, main_module.__dict__)
+        return None
+    except SystemExit as exc:
+        return exc
+    finally:
+        _close_refusal_fd(refusal_fd)
+
+
 def _run_sandboxed_main() -> int:
     jail_root = Path(sys.argv[1]).resolve()
     script_path = Path(sys.argv[2]).resolve()
@@ -410,28 +250,13 @@ def _run_sandboxed_main() -> int:
     source_code = script_path.read_text(encoding="utf-8")
     sys.argv = ["<run_code>"]
     compiled = compile(source_code, "<run_code>", "exec")
-    harness_store = jail_root / ".harness"
-    allowed_read_roots = tuple(
-        Path(prefix).resolve()
-        for prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
-        if prefix
-    )
     violations: list[str] = []
     sys.addaudithook(
-        _build_audit_hook(jail_root, harness_store, allowed_read_roots, violations, refusal_fd)
+        _build_audit_hook(jail_root, jail_root / ".harness", _allowed_read_roots(), violations, refusal_fd)
     )
-    main_module = types.ModuleType("__main__")
-    sys.modules["__main__"] = main_module
-    caught_exit: SystemExit | None = None
-    try:
-        exec(compiled, main_module.__dict__)
-    except SystemExit as exc:
-        caught_exit = exc
-    finally:
-        _close_refusal_fd(refusal_fd)
+    caught_exit = _execute_compiled_code(compiled, refusal_fd)
     exit_code, error_message = _resolve_sandbox_exit(caught_exit, bool(violations))
-    if error_message is not None:
-        sys.stderr.write(error_message)
+    sys.stderr.write(error_message or "")
     return exit_code
 
 

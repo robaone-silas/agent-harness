@@ -298,6 +298,20 @@ def _constrained_subjects(clauses: list[str]) -> set[str]:
     return {subject_file for subject_file in subject_files if subject_file}
 
 
+def _then_deliverable_outputs(step: PlanStep) -> list[str]:
+    """All non-constrained deliverable files named as subjects in a step's Thens."""
+    from . import verify as _verify
+    clauses = [clause.strip() for clause in (step.done_when or "").split("\n") if clause.strip()]
+    constrained_subjects = _constrained_subjects(clauses)
+    outputs: list[str] = []
+    for clause in clauses:
+        subject_file = _verify.then_subject_file(clause)
+        if not subject_file or subject_file in constrained_subjects or subject_file in outputs:
+            continue
+        outputs.append(subject_file)
+    return outputs
+
+
 def _then_named_outputs(step: PlanStep) -> list[str]:
     """Files the step's Thens name as their subject that the step's
     When never names (issue #48): the deliverable exists only in the
@@ -321,20 +335,11 @@ def _then_named_outputs(step: PlanStep) -> list[str]:
     literally, and an output whose name sits inside a longer source
     name is not named at all."""
     from . import planlint as _planlint
-    from . import verify as _verify
     named_in_when = _planlint._mentions(step.instruction or "") \
         | _planlint._move_destinations(step.instruction or "")
-    clauses = [clause.strip()
-               for clause in (step.done_when or "").split("\n")]
-    clauses = [clause for clause in clauses if clause]
-    constrained_subjects = _constrained_subjects(clauses)
-    outputs: list[str] = []
-    for clause in clauses:
-        subject_file = _verify.then_subject_file(clause)
-        if not subject_file:
-            continue
-        if subject_file in named_in_when or subject_file in constrained_subjects or subject_file in outputs:
-            continue
-        outputs.append(subject_file)
-    return outputs
+    return [
+        subject_file
+        for subject_file in _then_deliverable_outputs(step)
+        if subject_file not in named_in_when
+    ]
 

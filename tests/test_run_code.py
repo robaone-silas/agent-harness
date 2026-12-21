@@ -556,6 +556,7 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
     try:
         config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
                         max_consecutive_errors=3)
+        seen_user_messages = []
         queued_calls = [
             {"role": "assistant", "content": "Writing to .harness.",
              "tool_calls": [{"function": {"name": "run_code",
@@ -566,6 +567,7 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
         ]
 
         def fake_chat(messages, tool_defs):
+            seen_user_messages.append([m["content"] for m in messages if m["role"] == "user"])
             return queued_calls.pop(0)
 
         run_result = loop.run(
@@ -580,6 +582,68 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
               first_result)
         check("and the program still ran",
               first_result.startswith("exit=0"), first_result)
+        check("deliverable-bearing .harness misroute does not send SUCCESS_STEER",
+              not any("that succeeded" in text for text in seen_user_messages[1]),
+              str(seen_user_messages[1]))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_harness_output_path_without_refusal_hint_succeeds_in_loop():
+    workspace_dir = tempfile.mkdtemp(prefix="run-code-compute-")
+    try:
+        config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
+                        max_consecutive_errors=3)
+        seen_user_messages = []
+        queued_calls = [
+            {"role": "assistant", "content": "Computing.",
+             "tool_calls": [{"function": {"name": "run_code",
+                                          "arguments": {
+                                              "code": "print('4')",
+                                              "output_path": ".harness/step-01.md"}}}]},
+            {"role": "assistant", "content": "DONE: computed 4."},
+        ]
+
+        def fake_chat(messages, tool_defs):
+            seen_user_messages.append([m["content"] for m in messages if m["role"] == "user"])
+            return queued_calls.pop(0)
+
+        run_result = loop.run("compute count", config, chat_fn=fake_chat)
+        check("compute-only .harness output_path sends SUCCESS_STEER",
+              any("that succeeded" in text for text in seen_user_messages[1]),
+              str(seen_user_messages[1]))
+        check("compute-only run finishes done", run_result.status == "done", run_result.status)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_stdout_magic_phrase_does_not_trigger_refusal_hint():
+    workspace_dir = tempfile.mkdtemp(prefix="run-code-magic-")
+    try:
+        config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
+                        max_consecutive_errors=3)
+        queued_calls = [
+            {"role": "assistant", "content": "Writing normal file.",
+             "tool_calls": [{"function": {"name": "run_code",
+                                          "arguments": {
+                                              "code": "print('so its output was not written there')",
+                                              "output_path": "answer.txt"}}}]},
+            {"role": "assistant", "content": "DONE: wrote answer.txt."},
+        ]
+
+        def fake_chat(messages, tool_defs):
+            return queued_calls.pop(0)
+
+        run_result = loop.run(
+            "write output",
+            config,
+            chat_fn=fake_chat,
+            refusal_hint="Write deliverables to answer.txt instead.",
+        )
+        first_result = run_result.steps[0].result or ""
+        check("normal output_path does not attach refusal_hint when stdout contains magic phrase",
+              "Write deliverables to answer.txt instead." not in first_result,
+              first_result)
     finally:
         shutil.rmtree(workspace_dir)
 
@@ -732,6 +796,41 @@ def t_run_code_still_writes_stdout_over_an_untouched_earlier_file():
         shutil.rmtree(workspace_dir)
 
 
+def t_run_code_handles_program_deleting_existing_output_path():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "answer.txt").write_text("stale\n")
+        result = registry["run_code"]["func"]({
+            "code": "import os\nos.remove('answer.txt')\nprint('rebuilt')",
+            "output_path": "answer.txt",
+        })
+        check("deleting pre-existing output_path does not crash",
+              result.startswith("exit=0"), result)
+        check("stdout replaces deleted pre-existing output_path",
+              Path(workspace_dir, "answer.txt").read_text() == "rebuilt\n",
+              repr(Path(workspace_dir, "answer.txt").read_text()))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_silent_program_that_writes_output_path_reports_kept():
+    registry, workspace_dir = make_registry()
+    try:
+        program = (
+            "with open('order.txt', 'w') as order_file:\n"
+            "    order_file.write('keybed assembly,1\\n')\n"
+        )
+        result = registry["run_code"]["func"]({
+            "code": program, "output_path": "order.txt"})
+        check("silent program's written file survives",
+              Path(workspace_dir, "order.txt").read_text() == "keybed assembly,1\n",
+              repr(Path(workspace_dir, "order.txt").read_text()))
+        check("silent program reports kept file instead of 'printed nothing'",
+              "kept" in result and "printed nothing" not in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -764,9 +863,13 @@ if __name__ == "__main__":
                           t_run_code_allows_workspace_io_and_stdlib_computation,
                           t_grep_files_skips_symlinks_outside_jail,
                           t_run_code_refusal_triggers_refusal_hint_in_loop,
+                          t_run_code_harness_output_path_without_refusal_hint_succeeds_in_loop,
+                          t_run_code_stdout_magic_phrase_does_not_trigger_refusal_hint,
                           t_run_code_blocks_chdir_and_dir_fd_escape,
                           t_run_code_handles_closed_refusal_fd_without_bypass,
                           t_run_code_keeps_the_file_the_program_wrote_to_output_path,
-                          t_run_code_still_writes_stdout_over_an_untouched_earlier_file]:
+                          t_run_code_still_writes_stdout_over_an_untouched_earlier_file,
+                          t_run_code_handles_program_deleting_existing_output_path,
+                          t_run_code_silent_program_that_writes_output_path_reports_kept]:
         test_function()
     print("\nAll run_code tests passed.")

@@ -70,8 +70,11 @@ _NON_FIELD_STARTERS = frozenset({
 })
 _COGNITION_VERBS = frozenset({
     "know", "knowing", "see", "find", "get", "learn", "understand",
-    "determine", "identify", "check", "note", "record", "capture",
-    "gather", "show", "list", "read",
+    "determine", "identify", "capture", "gather", "show", "read",
+})
+_NOUN_AMBIGUOUS_VERBS = frozenset({"check", "list", "note", "record"})
+_LEADING_ARTICLES = frozenset({
+    "the", "a", "an", "its", "their", "each", "every", "all", "my", "our",
 })
 
 
@@ -107,6 +110,8 @@ def _normalize_candidate_words(chunk: str) -> list[str] | None:
     if not 1 <= len(words) <= 3:
         return None
     if words[0] in _NON_FIELD_STARTERS or words[0] in _COGNITION_VERBS:
+        return None
+    if words[0] in _NOUN_AMBIGUOUS_VERBS and len(words) >= 2 and words[1] in _LEADING_ARTICLES:
         return None
     if any(word in _QUALIFIER_WORDS for word in words):
         return None

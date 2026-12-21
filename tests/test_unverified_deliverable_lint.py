@@ -818,6 +818,42 @@ def t_verb_phrase_in_intent_is_not_a_field():
           "know the quantity" not in fields, str(fields))
 
 
+def t_noun_ambiguous_field_words_are_preserved():
+    from harness.planlint_fields import _extract_fields_from_text
+    fields = _extract_fields_from_text(
+        "with the record id and check amount of each item")
+    check("noun-ambiguous field names survive intact",
+          fields == ["record id", "check amount"], str(fields))
+    verb_fields = _extract_fields_from_text(
+        "check the status of each repair")
+    check("verb + article phrase is still rejected as a field",
+          "check the status" not in verb_fields, str(verb_fields))
+
+
+def t_non_deriving_compile_words_do_not_bypass_gate():
+    task_with_fields = ("Make an inventory with the customer and item of each record.")
+    for when_clause in (
+        "When I compile the computer inventory from step 1 into inventory.txt",
+        "When I compile the totally unsorted items from step 1 into inventory.txt",
+    ):
+        plan = PARTS_ORDER_PLAN.replace(
+            "When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+            when_clause,
+        ).replace("parts-order-list.txt", "inventory.txt")
+        errors = findings_for(task_with_fields, plan, "unverified_deliverable")
+        check(f"non-deriving phrase still draws unverified_deliverable: {when_clause}",
+              len(errors) == 1, str([finding.detail for finding in errors]))
+
+    determine_intent_plan = PARTS_ORDER_PLAN.replace(
+        "When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+        "    Intent: determine the customer, item, and status of each record\n"
+        "    When I compile the records from step 1 and step 2 into inventory.txt",
+    ).replace("parts-order-list.txt", "inventory.txt")
+    errors = findings_for(task_with_fields, determine_intent_plan, "unverified_deliverable")
+    check("determine in Intent on a compile step does not bypass unverified_deliverable",
+          len(errors) == 1, str([finding.detail for finding in errors]))
+
+
 def main():
     t_maya_single_clause_plan_is_an_error()
     t_priya_single_count_clause_plan_is_an_error()
@@ -841,6 +877,8 @@ def main():
     t_unnamed_fields_draw_no_invented_preserves_clause()
     t_result_deriving_step_draws_no_preserves_clause_even_with_fields()
     t_verb_phrase_in_intent_is_not_a_field()
+    t_noun_ambiguous_field_words_are_preserved()
+    t_non_deriving_compile_words_do_not_bypass_gate()
     print("\nAll unverified-deliverable gate tests passed.")
 
 

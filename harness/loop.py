@@ -74,6 +74,14 @@ def _repeat_answer(call_key, last_call_key, last_outcome, last_success_key):
             call_key != last_success_key)
 
 
+def _apply_refusal_hint(tool_result: str, tool_name: str, refusal_hint: str | None) -> str:
+    if not refusal_hint:
+        return tool_result
+    if tool_name in ("write_file", "append_file", "edit_file", "run_code"):
+        return f"{tool_result}\n{refusal_hint}"
+    return tool_result
+
+
 def _run_tool_once(tool_def, tool_name, args, refusal_hint):
     """Run one fresh tool call, translating failures into result text.
 
@@ -84,21 +92,15 @@ def _run_tool_once(tool_def, tool_name, args, refusal_hint):
     """
     try:
         tool_result = tool_def["func"](args)
-        if (refusal_hint and tool_name == "run_code"
-                and _tools.RUN_CODE_STORE_PATH_IGNORED in tool_result):
-            tool_result += f"\n{refusal_hint}"
-        return tool_result, "ok"
     except _tools.Refusal as e:
-        tool_result = f"ERROR: {e}"
-        if refusal_hint and tool_name in (
-                "write_file", "append_file", "edit_file", "run_code"):
-            tool_result += f"\n{refusal_hint}"
-        return tool_result, "refused"
+        return _apply_refusal_hint(f"ERROR: {e}", tool_name, refusal_hint), "refused"
     except _tools.ToolError as e:
         return f"ERROR: {e}", "error"
     except Exception as e:  # never let a tool crash the loop
-        return (f"ERROR: tool crashed: {type(e).__name__}: {e}"[:500],
-                "error")
+        return f"ERROR: tool crashed: {type(e).__name__}: {e}"[:500], "error"
+    if getattr(tool_result, "store_path_ignored", False) and refusal_hint:
+        return _apply_refusal_hint(tool_result, tool_name, refusal_hint), "refused"
+    return tool_result, "ok"
 
 
 def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
@@ -299,12 +301,26 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
     return result
 
 
+def _trace_step_record(step: Step) -> dict:
+    return {
+        "step": step.n,
+        "path": step.path,
+        "thought": step.thought,
+        "tool": step.tool,
+        "args": step.args,
+        "result": (step.result or "")[:2000],
+    }
+
+
 def write_trace(path: str, task: str, cfg, result: RunResult) -> None:
+    header = {
+        "task": task,
+        "model": cfg.model,
+        "endpoint": cfg.endpoint,
+        "status": result.status,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
     with open(path, "w") as f:
-        header = {"task": task, "model": cfg.model, "endpoint": cfg.endpoint,
-                  "status": result.status, "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}
         f.write(json.dumps(header) + "\n")
-        for s in result.steps:
-            f.write(json.dumps({"step": s.n, "path": s.path, "thought": s.thought,
-                                "tool": s.tool, "args": s.args,
-                                "result": (s.result or "")[:2000]}) + "\n")
+        for step in result.steps:
+            f.write(json.dumps(_trace_step_record(step)) + "\n")

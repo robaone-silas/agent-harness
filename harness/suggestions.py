@@ -5,9 +5,10 @@ Small models fail some tasks not from bad reasoning but from missing idioms
 it doesn't know `os.path.basename(__file__)`). This module pairs trigger
 phrases with concrete, copy-pasteable idioms.
 
-Surfaced in two places, both matched against the task text:
-  1. Planner prompt — so the plan doesn't bake in a broken implementation.
-  2. TDD retry feedback — so a failed attempt gets the idiom alongside the
+Surfaced in three places, all matched against the task text:
+  1. Planner prompt (`plan_prompts.py`) — so the plan doesn't bake in a broken implementation.
+  2. Executor step prompt (`step_prompt.py`) — so working steps see the idiom when writing code.
+  3. Eval TDD retry feedback (`eval/run_eval.py`) — so a failed attempt gets the idiom alongside the
      checker's complaint.
 
 Pure data + case-insensitive substring matching. Zero model calls.
@@ -47,7 +48,8 @@ SUGGESTIONS: list[dict] = [
             "reorder",
             "re-order",
             "need to order",
-            "to order",
+            "parts to order",
+            "items to order",
             "order list",
             "shortfall",
         ),
@@ -65,9 +67,9 @@ SUGGESTIONS: list[dict] = [
             "    # to_order == {\"hinge\": 1}: the latch is in stock, so it is not ordered\n"
             "Match a job's need to its stock row by the part's name: a "
             "need written as \"replacement hinge for the door\" is the "
-            "\"hinge\" row. Write every job with its part, the quantity "
-            "in stock, and the quantity to order, so a part needing 0 "
-            "is visibly not ordered."
+            "\"hinge\" row. Follow the output format the task asks for; "
+            "if all parts or jobs are listed, keep any part needing 0 "
+            "clearly marked as not ordered."
         ),
     },
 ]

@@ -16,7 +16,7 @@ from . import indexing as _indexing
 from . import loop
 from . import verify as _verify
 from .config import Config
-from .grounding import _grounding_gate, _then_named_outputs
+from .grounding import _grounding_gate, _then_deliverable_outputs, _then_named_outputs
 from .plan_model import PlanStep, step_budget
 from .run_metrics import (_is_content_bearing_pass, _record_attempt_metrics,
                           _write_step_to_store)
@@ -145,7 +145,7 @@ class _StepRun:
         # The prompt presents them as the step's output file, and a
         # refused write's feedback names them.
         output_files = _then_named_outputs(self.step)
-        refusal_hint = _refusal_hint(output_files)
+        refusal_hint = _refusal_hint(_then_deliverable_outputs(self.step))
         last_verification_result = None
         for _ in range(1 + self.config.verify_retries):
             prompt = self.prompt(output_files, contract)

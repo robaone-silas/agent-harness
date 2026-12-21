@@ -131,8 +131,16 @@ def _gather_shape_before(
 
 
 _DERIVES_RESULT = re.compile(
-    r"\b(?:compar\w*|calculat\w*|comput\w*|determin\w*|reconcil\w*|"
-    r"subtract\w*|total\w*|sum|sums|summing|shortfall)\b",
+    r"\b(?:compar(?:e|es|ed|ing)|calculat(?:e|es|ed|ing|ion)|"
+    r"comput(?:e|es|ed|ing|ation)|determin(?:e|es|ed|ing)|"
+    r"reconcil(?:e|es|ed|ing)|subtract(?:s|ed|ing)?|"
+    r"total(?:s|ed|ing)?|sum|sums|summing|shortfall)\b",
+    re.IGNORECASE,
+)
+_DERIVES_INTENT = re.compile(
+    r"\b(?:compar(?:e|es|ed|ing)|calculat(?:e|es|ed|ing|ion)|"
+    r"comput(?:e|es|ed|ing|ation)|reconcil(?:e|es|ed|ing)|"
+    r"subtract(?:s|ed|ing)?|sum|sums|summing|shortfall)\b",
     re.IGNORECASE,
 )
 
@@ -141,9 +149,9 @@ def _derives_a_result(compile_step) -> bool:
     """A step that computes its deliverable from the sources (compare,
     calculate, determine) keeps only what the computation selects, so
     "every source value survives" is the wrong check for it."""
-    step_text = " ".join((getattr(compile_step, "instruction", "") or "",
-                          getattr(compile_step, "intent", "") or ""))
-    return bool(_DERIVES_RESULT.search(step_text))
+    instruction = getattr(compile_step, "instruction", "") or ""
+    intent = getattr(compile_step, "intent", "") or ""
+    return bool(_DERIVES_RESULT.search(instruction) or _DERIVES_INTENT.search(intent))
 
 
 def _is_contiguous_range(step_ids: list[int]) -> bool:

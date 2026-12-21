@@ -39,6 +39,37 @@ SUGGESTIONS: list[dict] = [
             "    print(os.path.basename(sys.argv[0]))"
         ),
     },
+    {
+        "id": "order-only-the-shortfall",
+        "triggers": (
+            "in stock",
+            "on hand",
+            "reorder",
+            "re-order",
+            "need to order",
+            "to order",
+            "order list",
+            "shortfall",
+        ),
+        "title": "Ordering against stock: order only what stock cannot cover",
+        "body": (
+            "A part is ordered ONLY when stock cannot cover the need. A "
+            "part with enough stock is NOT ordered, and the comparison is "
+            "`needed > in_stock`, never `in_stock > 0`. Count each job's "
+            "need once, then compare once:\n"
+            "    in_stock = {\"hinge\": 0, \"latch\": 4}   # every row of the stock file\n"
+            "    needed = {\"hinge\": 1, \"latch\": 1}     # one count per part the jobs need\n"
+            "    to_order = {part: count - in_stock.get(part, 0)\n"
+            "                for part, count in needed.items()\n"
+            "                if count > in_stock.get(part, 0)}\n"
+            "    # to_order == {\"hinge\": 1}: the latch is in stock, so it is not ordered\n"
+            "Match a job's need to its stock row by the part's name: a "
+            "need written as \"replacement hinge for the door\" is the "
+            "\"hinge\" row. Write every job with its part, the quantity "
+            "in stock, and the quantity to order, so a part needing 0 "
+            "is visibly not ordered."
+        ),
+    },
 ]
 
 

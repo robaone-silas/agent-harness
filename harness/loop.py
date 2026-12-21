@@ -83,7 +83,11 @@ def _run_tool_once(tool_def, tool_name, args, refusal_hint):
     A crashing tool never crashes the loop.
     """
     try:
-        return tool_def["func"](args), "ok"
+        tool_result = tool_def["func"](args)
+        if (refusal_hint and tool_name == "run_code"
+                and _tools.RUN_CODE_STORE_PATH_IGNORED in tool_result):
+            tool_result += f"\n{refusal_hint}"
+        return tool_result, "ok"
     except _tools.Refusal as e:
         tool_result = f"ERROR: {e}"
         if refusal_hint and tool_name in (

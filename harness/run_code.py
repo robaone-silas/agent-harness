@@ -146,6 +146,28 @@ def format_run_code_result(
     return result_text + f"\nwrote {len(stdout)} bytes to {output_path}", True
 
 
+def file_fingerprint(file_path: Path | None) -> tuple | None:
+    """Enough of a file's state to tell whether a program changed it."""
+    if file_path is None or not file_path.is_file():
+        return None
+    file_stat = file_path.stat()
+    return (file_stat.st_mtime_ns, file_stat.st_size, file_path.read_bytes())
+
+
+def kept_program_file_result(result_text: str, output_path: str,
+                             output_file_path: Path) -> str:
+    """The program wrote output_path itself: its file is the result.
+
+    Writing stdout over it would replace the program's work with
+    whatever it printed, usually a status line such as "written to
+    order.txt" (field failure, Marcus parts order, 2026-12-21)."""
+    status_text = result_text.rsplit("\nwrote ", 1)[0]
+    kept_size = output_file_path.stat().st_size
+    return (status_text + f"\nkept {output_path} as your program wrote it "
+            f"({kept_size} bytes); its printed output was not written "
+            f"over that file")
+
+
 def _apply_single_rlimit(limit_name: str, target_value: int) -> None:
     resource_id = getattr(_resource, limit_name, None)
     if resource_id is None:

@@ -44,6 +44,9 @@ def _truncate(text: str, limit: int) -> str:
     return text
 
 
+RUN_CODE_STORE_PATH_IGNORED = "so its output was not written there"
+
+
 def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
                max_output_chars: int) -> dict:
     def _resolve_for_write(path: str) -> Path:
@@ -76,7 +79,26 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         out = _truncate(out.strip(), max_output_chars) or "(no output)"
         return f"exit={proc.returncode}\n{out}"
 
+    def _inside_harness_store(path: object) -> bool:
+        if not isinstance(path, str) or not path.strip():
+            return False
+        try:
+            resolved_path = jail.resolve(path)
+        except Exception:
+            return False
+        store = jail.root / ".harness"
+        return resolved_path == store or store in resolved_path.parents
+
     def t_run_code(code: str, output_path: str | None = None) -> str:
+        store_note = ""
+        if _inside_harness_store(output_path):
+            store_note = (
+                f"\n(output_path {output_path!r} is inside the harness's "
+                f".harness store, {RUN_CODE_STORE_PATH_IGNORED}. The "
+                f"printed output above is already recorded as this step's "
+                f"output. If your step names a file to write, pass that "
+                f"file as output_path.)")
+            output_path = None
         output_file_path = _run_code.validate_run_code_arguments(
             code, output_path, blocked, _resolve_for_write, ToolError, Refusal)
         generated_dir = jail.resolve(".harness/generated")
@@ -86,14 +108,18 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         generated_script_path = Path(generated_name)
         with os.fdopen(generated_fd, "w", encoding="utf-8") as script_file:
             script_file.write(code)
+        output_before_run = _run_code.file_fingerprint(output_file_path)
         returncode, program_stdout, program_stderr = _run_code.execute_sandboxed_script(
             jail.root, generated_script_path, exec_timeout, ToolError, Refusal)
         result_text, should_write = _run_code.format_run_code_result(
             returncode, program_stdout, program_stderr, output_path, max_output_chars)
         if should_write and output_file_path is not None:
+            if _run_code.file_fingerprint(output_file_path) != output_before_run:
+                return _run_code.kept_program_file_result(
+                    result_text, output_path, output_file_path)
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
             output_file_path.write_text(program_stdout, encoding="utf-8")
-        return result_text
+        return result_text + store_note
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
         # Issue #49: a truncated read used to say only how many chars

@@ -37,8 +37,12 @@ _ENTRY_FOR_ITEM = re.compile(
     rf"\b(?:one|an)\s+entry\s+for\s+{_ITEM_FILE}",
     re.IGNORECASE,
 )
+_LISTED_FILENAME = (
+    r"""(?:["'`][^"'`\s]+\.[A-Za-z][\w-]*["'`]"""
+    r"""|[\w-]+(?:[./][\w-]+)*\.[A-Za-z][\w-]*(?![\w.-]))"""
+)
 _ENTRY_LIST_CONTINUATION = re.compile(
-    rf"\s*(?:,\s*(?:and\s+)?|\s+and\s+){_ITEM_FILE}",
+    rf"\s*(?:,\s*(?:and\s+)?|\s+and\s+){_LISTED_FILENAME}",
     re.IGNORECASE,
 )
 
@@ -182,7 +186,9 @@ def _packed_entry_file_count(clause: str, first_entry_match) -> int:
 
     "has one entry for api-notes.md, deploy.md, and setup.md, and each
     entry contains ..." packs three files into one segment; the list
-    tail stops where the next words are no longer a filename.
+    tail stops at the first item that is not filename-shaped (a bare
+    path or a space-free quoted name ending in a letter-led extension),
+    so "e.g.", version numbers, and quoted prose never count as files.
     """
     file_count = 1
     list_position = first_entry_match.end()

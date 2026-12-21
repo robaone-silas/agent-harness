@@ -327,6 +327,49 @@ def t_per_item_filenames_only_task_suggests_accounts_for():
           "indexes" not in hits[0].detail, hits[0].detail)
 
 
+def t_entry_list_tail_counts_only_filenames():
+    task = (
+        "Create docs-index.md with one entry per document in this workspace: "
+        "the exact filename and a one-line description of what the document "
+        "is about."
+    )
+    non_file_tails = [
+        ("abbreviation", '"docs-index.md" has one entry for api-notes.md, '
+                         'e.g. a summary of the endpoints'),
+        ("quoted prose", '"docs-index.md" has one entry for api-notes.md, '
+                         '"a one-line description"'),
+        ("version number", '"docs-index.md" has one entry for api-notes.md '
+                           'and v1.2 release notes'),
+    ]
+    for label, clause in non_file_tails:
+        steps = _steps([
+            ("I list the files in the workspace",
+             "the output lists api-notes.md, deploy.md, and setup.md"),
+            ("I read api-notes.md and write docs-index.md", clause),
+        ])
+        findings = planlint.lint_plan(task, steps)
+        check(f"list tail {label} is not a second file: rule silent",
+              _per_item_hits(findings) == [],
+              f"{[(finding.code, finding.detail) for finding in findings]}")
+
+    packed_file_tails = [
+        ("bare paths", '"docs-index.md" has one entry for api-notes.md, '
+                       'docs/deploy.md, and setup.md'),
+        ("quoted filenames", '"docs-index.md" has one entry for "api-notes.md" '
+                             'and "deploy.md"'),
+    ]
+    for label, clause in packed_file_tails:
+        steps = _steps([
+            ("I list the files in the workspace",
+             "the output lists api-notes.md, deploy.md, and setup.md"),
+            ("I read each file from step 1 and write docs-index.md", clause),
+        ])
+        findings = planlint.lint_plan(task, steps)
+        check(f"list tail of {label} still counts each file: rule fires",
+              len(_per_item_hits(findings)) == 1,
+              f"{[(finding.code, finding.detail) for finding in findings]}")
+
+
 if __name__ == "__main__":
     for test_fn in [
         t_per_item_clauses_error_with_exact_replacement_clause,
@@ -345,6 +388,7 @@ if __name__ == "__main__":
         t_per_item_contains_segments_joined_into_one_clause_error,
         t_aggregate_count_clause_no_fire,
         t_per_item_filenames_only_task_suggests_accounts_for,
+        t_entry_list_tail_counts_only_filenames,
     ]:
         test_fn()
     print("\nAll per-item planlint tests passed.")

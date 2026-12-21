@@ -711,18 +711,40 @@ def t_request_plan_still_accepts_other_errors_on_attempt_two():
               text is not None and isinstance(steps, list) and len(seen_messages) == 2,
               str(steps))
 
-        fake_per_item, seen_per_item = _scripted([
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-        ])
-        text_per_item, steps_per_item = planner.request_plan(
-            MAYA_TASK, ["list_dir", "write_file"], fake_per_item, config)
-        check("request_plan still accepts per_item_instead_of_indexes on attempt 2",
-              text_per_item is not None and isinstance(steps_per_item, list)
-              and len(seen_per_item) == 2,
-              str(steps_per_item))
     finally:
         shutil.rmtree(workspace)
+
+
+def _assert_per_item_plan_rejected_on_attempt_two(name, plan_text):
+    workspace = tempfile.mkdtemp(prefix="per-item-gate-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": plan_text},
+            {"role": "assistant", "content": plan_text},
+        ])
+        text, error = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+        check(f"{name}: rejected on attempt 2", text is None and error,
+              str(text))
+        check(f"{name}: rejection names the deliverable",
+              "docs-index.md" in error, error)
+        check(f"{name}: rejection names verifiability",
+              "on trust" in error, error)
+        check(f"{name}: the model was asked twice",
+              len(seen_messages) == 2, str(len(seen_messages)))
+    finally:
+        shutil.rmtree(workspace)
+
+
+def t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "maya joined-segment plan", MAYA_PLAN)
+
+
+def t_request_plan_rejects_per_item_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "separate-clause per-item plan", PER_ITEM_PLAN)
 
 
 def main():
@@ -743,6 +765,8 @@ def main():
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()
     t_request_plan_still_accepts_other_errors_on_attempt_two()
+    t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two()
+    t_request_plan_rejects_per_item_plan_on_attempt_two()
     print("\nAll unverified-deliverable gate tests passed.")
 
 

@@ -116,10 +116,16 @@ def _attach_lint(task: str, steps: list[PlanStep], config: Config) -> list:
     return [finding for finding in findings if finding.level == "error"]
 
 
+_TRUST_ONLY_DELIVERABLE_CODES = frozenset({
+    "unverified_deliverable",
+    "per_item_instead_of_indexes",
+})
+
+
 def _unverified_rejection(findings: list) -> str:
-    """The rejection message for a plan that still carries an
-    unverified-deliverable error on the final attempt: it names the
-    step and deliverable, so the caller knows the plan failed on
+    """The rejection message for a plan that still carries a trust-only
+    deliverable error on the final attempt: it names the step and
+    deliverable, so the caller knows the plan failed on
     verifiability, not on grammar."""
     details = "; ".join(finding.detail for finding in findings)
     return "plan rejected: " + details
@@ -133,9 +139,12 @@ def request_plan(task: str, tool_names: list[str], chat_fn, config: Config,
     Two validations run per proposal: structural (Gherkin parse) then design
     (deterministic plan lint). Either can trigger the one retry; findings are
     attached to the returned steps as s.lint for the approval display.
-    A plan that still carries an unverified_deliverable error on the
-    second attempt is rejected outright, so a plan whose deliverables
-    rest entirely on trust never reaches approval or auto-execution.
+    A plan that still carries an unverified_deliverable or
+    per_item_instead_of_indexes error on the second attempt is rejected
+    outright, so a plan whose deliverables rest entirely on trust never
+    reaches approval or auto-execution. The per-item error suppresses
+    the unverified error for its step and target, so both must block
+    or the suppression reopens the gate (issue #89).
     Returns (gherkin_text, steps) or (None, error_string)."""
     matched_plan = plan_history.best_match(config.workspace, task)
     matched_plan_text = matched_plan[1]
@@ -160,7 +169,7 @@ def request_plan(task: str, tool_names: list[str], chat_fn, config: Config,
             error_findings = _attach_lint(task, steps, config)
             if not error_findings or attempt == 2:
                 blocking = [finding for finding in error_findings
-                            if finding.code == "unverified_deliverable"]
+                            if finding.code in _TRUST_ONLY_DELIVERABLE_CODES]
                 if blocking:
                     return None, _unverified_rejection(blocking)
                 return content, steps

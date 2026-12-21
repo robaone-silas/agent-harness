@@ -68,7 +68,11 @@ _NON_FIELD_STARTERS = frozenset({
     "ranked", "filtered", "arranged", "written", "saved", "stored",
     "including", "excluding",
 })
-_DEFAULT_PRESERVES_FIELDS = ("customer", "item", "status")
+_COGNITION_VERBS = frozenset({
+    "know", "knowing", "see", "find", "get", "learn", "understand",
+    "determine", "identify", "check", "note", "record", "capture",
+    "gather", "show", "list", "read",
+})
 
 
 def _is_filenames_only_task(task: str, step=None) -> bool:
@@ -102,7 +106,9 @@ def _normalize_candidate_words(chunk: str) -> list[str] | None:
     words = field.split()
     if not 1 <= len(words) <= 3:
         return None
-    if words[0] in _NON_FIELD_STARTERS or any(word in _QUALIFIER_WORDS for word in words):
+    if words[0] in _NON_FIELD_STARTERS or words[0] in _COGNITION_VERBS:
+        return None
+    if any(word in _QUALIFIER_WORDS for word in words):
         return None
     return words
 
@@ -174,8 +180,14 @@ def _format_field_list(fields: list[str]) -> str:
     return ", ".join(fields[:-1]) + f", and {fields[-1]}"
 
 
-def _preserves_fields_for(task: str, compile_step, read_steps: list) -> str:
-    """Actual field list from Intent/task text, falling back to repair-shop defaults."""
+def _preserves_fields_for(task: str, compile_step, read_steps: list) -> str | None:
+    """Actual field list from Intent/task text, or None when none is named.
+
+    There is no fallback list. A default such as "customer, item, and
+    status" made every unnamed-field compile carry fields the task never
+    asked for: the Marcus parts order (2026-12-21) was required to keep
+    every customer in an order list, failed that check on correct lists,
+    and passed only when the failure was waived."""
     candidates = [
         getattr(compile_step, "intent", "") or "",
         task or "",
@@ -185,4 +197,4 @@ def _preserves_fields_for(task: str, compile_step, read_steps: list) -> str:
         fields = _extract_fields_from_text(text)
         if fields:
             return _format_field_list(fields)
-    return _format_field_list(list(_DEFAULT_PRESERVES_FIELDS))
+    return None

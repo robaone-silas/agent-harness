@@ -1,6 +1,8 @@
 """Compile-step deliverable lint checks (attested_compile and unverified_deliverable)."""
 from __future__ import annotations
 
+import re
+
 from . import verify as _verify
 from .planlint_fields import (
     _is_filenames_only_task,
@@ -128,6 +130,22 @@ def _gather_shape_before(
     return named_read_step_ids, listing_step_id
 
 
+_DERIVES_RESULT = re.compile(
+    r"\b(?:compar\w*|calculat\w*|comput\w*|determin\w*|reconcil\w*|"
+    r"subtract\w*|total\w*|sum|sums|summing|shortfall)\b",
+    re.IGNORECASE,
+)
+
+
+def _derives_a_result(compile_step) -> bool:
+    """A step that computes its deliverable from the sources (compare,
+    calculate, determine) keeps only what the computation selects, so
+    "every source value survives" is the wrong check for it."""
+    step_text = " ".join((getattr(compile_step, "instruction", "") or "",
+                          getattr(compile_step, "intent", "") or ""))
+    return bool(_DERIVES_RESULT.search(step_text))
+
+
 def _is_contiguous_range(step_ids: list[int]) -> bool:
     return len(step_ids) >= 3 and step_ids == list(range(step_ids[0], step_ids[-1] + 1))
 
@@ -149,13 +167,23 @@ def _exact_clause_to_copy(
     task: str = "",
     compile_step=None,
     read_steps: list | None = None,
-) -> str:
+) -> str | None:
+    """The one machine-checkable clause to copy, or None when a step
+    building on named reads has no honest preserves clause: it derives
+    its result (Marcus parts order, 2026-12-21: an order list keeps
+    only what stock cannot cover), or neither the task nor any Intent
+    names the fields to keep. Inventing one would check the wrong
+    thing."""
     named_read_step_ids, listing_step_id = gather_shape
     if listing_step_id is not None and _is_filenames_only_task(task, compile_step):
         return _listing_clause_to_copy(target, listing_step_id, task, compile_step)
     if named_read_step_ids:
-        source_steps = _format_step_references(named_read_step_ids)
+        if _derives_a_result(compile_step):
+            return None
         fields = _preserves_fields_for(task, compile_step, read_steps or [])
+        if fields is None:
+            return None
+        source_steps = _format_step_references(named_read_step_ids)
         return f'"{target}" preserves {fields} from {source_steps}'
     if listing_step_id is None:
         raise ValueError(
@@ -204,6 +232,8 @@ def _unverified_deliverable_warnings(
         read_steps = [step_by_id[step_id] for step_id in gather_shape[0] if step_id in step_by_id]
         exact_clause = _exact_clause_to_copy(
             target, gather_shape, task=task, compile_step=step, read_steps=read_steps)
+        if exact_clause is None:
+            continue
         findings.append(
             _unverified_deliverable_finding(step.id, target, exact_clause))
     return findings

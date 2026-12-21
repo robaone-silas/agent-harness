@@ -33,6 +33,18 @@ _PER_ITEM_HAS_ENTRY = re.compile(
     rf"""has\s+(?:one|an)\s+entry\s+for\s+{_ITEM_FILE}""",
     re.IGNORECASE,
 )
+_ENTRY_FOR_ITEM = re.compile(
+    rf"\b(?:one|an)\s+entry\s+for\s+{_ITEM_FILE}",
+    re.IGNORECASE,
+)
+_LISTED_FILENAME = (
+    r"""(?:["'`][^"'`\s]+\.[A-Za-z][\w-]*["'`]"""
+    r"""|[\w-]+(?:[./][\w-]+)*\.[A-Za-z][\w-]*(?![\w.-]))"""
+)
+_ENTRY_LIST_CONTINUATION = re.compile(
+    rf"\s*(?:,\s*(?:and\s+)?|\s+and\s+){_LISTED_FILENAME}",
+    re.IGNORECASE,
+)
 
 _LISTING = re.compile(r"\blist(?:s|ing|ed)?\b", re.IGNORECASE)
 _GENERIC_LISTING = re.compile(
@@ -167,6 +179,52 @@ def _per_item_target(clause: str) -> str | None:
             target = (match.group(1) or match.group(2)).strip()
             return target or None
     return None
+
+
+def _packed_entry_file_count(clause: str, first_entry_match) -> int:
+    """Files named by one entry segment and its comma/and list tail.
+
+    "has one entry for api-notes.md, deploy.md, and setup.md, and each
+    entry contains ..." packs three files into one segment; the list
+    tail stops at the first item that is not filename-shaped (a bare
+    path or a space-free quoted name ending in a letter-led extension),
+    so "e.g.", version numbers, and quoted prose never count as files.
+    """
+    file_count = 1
+    list_position = first_entry_match.end()
+    while True:
+        continuation = _ENTRY_LIST_CONTINUATION.match(clause, list_position)
+        if continuation is None:
+            return file_count
+        file_count += 1
+        list_position = continuation.end()
+
+
+def _per_item_segment_count(clause: str) -> tuple[str, int] | None:
+    """The target and per-item segment count of one Then clause, if any.
+
+    The planner can join per-item segments into a single clause (issue
+    #89: "has one entry for api-notes.md, one entry for deploy.md, and
+    one entry for setup.md"), or pack every file into one segment's
+    list ("has one entry for api-notes.md, deploy.md, and setup.md").
+    Counting clauses alone lets both shapes stay under the rule's
+    threshold, so count the segments and packed files inside the
+    clause. A clause with no entry segment, such as the aggregate
+    "has three entries, one for each file from step 1", is not a
+    per-item clause at all, and a plain "contains" clause with no
+    entry segment still counts as the single segment it always was.
+    """
+    target = _per_item_target(clause)
+    if target is None:
+        return None
+    entry_matches = list(_ENTRY_FOR_ITEM.finditer(clause))
+    if not entry_matches:
+        return target, 1
+    segment_count = max(
+        len(entry_matches),
+        _packed_entry_file_count(clause, entry_matches[0]),
+    )
+    return target, segment_count
 
 
 def _reads_named_sources(step) -> bool:

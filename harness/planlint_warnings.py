@@ -37,11 +37,11 @@ def _build_per_item_finding(
 ) -> LintFinding:
     exact_clause = _listing_clause_to_copy(target, listing_id, task, step)
     detail = (
-        f"Step {step_id}: {count} Then clauses check "
-        f'"{target}" one file at a time, but none of them '
+        f"Step {step_id}: {count} per-item entry checks name files "
+        f'for "{target}" one at a time, but none of them '
         f"matches a verifier, so completeness would be taken "
         f"on trust. Fix only this step: replace those per-item "
-        f"clauses with exactly this clause: "
+        f"checks with exactly this clause: "
         f"Then {exact_clause}. Keep every other step and clause "
         f"exactly as written."
     )

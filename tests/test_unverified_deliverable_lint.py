@@ -6,11 +6,13 @@ the model can write verifiable plans and sometimes does (Maya and Priya
 both passed genuinely verified in the Dec 7 re-run evaluation), but the
 same scenarios flip day to day. Maya's docs-index plan carries a
 verifiable completeness check on some days and only attested prose on
-others: a single aggregate count clause, "has three entries, one for
-each file from step 1", which matches no verifier and rests entirely
-on trust. The daily runner's review refuses such plans, but the
-production harness has no equivalent gate: a plan that parses is
-accepted on the second attempt even with ERROR findings, and the
+others: attested prose such as Priya's single aggregate count clause,
+"has three entries, one for each file from step 1", which matches no
+verifier and rests entirely on trust. (Maya's joined per-item clause
+is the per-item error's shape since issue #89.) The daily runner's
+review refuses such plans, but the production harness has no
+equivalent gate: a plan that parses is accepted on the second
+attempt even with ERROR findings, and the
 attested_compile finding is only a WARN.
 
 The gate, Slice 1 of the verifiable-plans plan: a planlint ERROR,
@@ -48,9 +50,11 @@ MAYA_TASK = ("Make a docs index: for each of api-notes.md, deploy.md, "
              "one-line description of what the document is about. "
              "Write it to docs-index.md.")
 
-# Exact Nov 2 Maya step 2 Then: one aggregate count clause, no parsed
-# verifier, below the per-item threshold of 2 clauses (issue #76 shape
-# is two or more per-item clauses; this is one clause).
+# Exact Nov 2 Maya step 2 Then: three per-item entry segments joined
+# into one clause, no parsed verifier. Counting clauses put it below
+# the per-item threshold (issue #89); counting segments fires the
+# per-item error, which suppresses this gate's error for the same
+# step and target, one flaw one finding.
 MAYA_PLAN = """Feature: Docs index
   Scenario: Step 1 - List the documents
     Intent: know exactly which documents must be included in the index
@@ -131,9 +135,14 @@ def findings_for(task, plan_text, code):
 
 
 def t_maya_single_clause_plan_is_an_error():
-    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
-    check("maya single-clause plan fires once", len(errors) == 1,
+    errors = findings_for(MAYA_TASK, MAYA_PLAN,
+                          "per_item_instead_of_indexes")
+    check("maya joined-segment plan fires the per-item error once",
+          len(errors) == 1,
           str([(finding.step_id, finding.detail) for finding in errors]))
+    check("maya joined-segment plan does not double-report unverified",
+          findings_for(MAYA_TASK, MAYA_PLAN,
+                       "unverified_deliverable") == [])
     check("the error is on the compile step", errors[0].step_id == 2,
           str(errors[0].step_id))
     check("the error is error level, it blocks",
@@ -225,13 +234,14 @@ def t_per_item_plan_fires_only_the_per_item_error():
 
 
 def t_retry_feedback_gives_one_exact_clause_to_copy():
-    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
+    errors = findings_for(PRIYA_TASK, PRIYA_ATTESTED_PLAN,
+                          "unverified_deliverable")
     detail = errors[0].detail
-    indexes_clause = '"docs-index.md" indexes the files from step 1'
+    indexes_clause = '"audit-index.md" indexes the files from step 1'
     check("listing-shaped gather gets the exact indexes clause",
           f"Then {indexes_clause}" in detail
           and verify.parse_then(indexes_clause)
-          == ("indexes", "docs-index.md", None),
+          == ("indexes", "audit-index.md", None),
           detail)
     check("feedback keeps every other step untouched",
           "Keep every other step and clause exactly as written"
@@ -640,23 +650,23 @@ def t_request_plan_rejects_the_flawed_plan_on_attempt_two():
     try:
         config = Config(workspace=workspace)
         fake, seen_messages = _scripted([
-            {"role": "assistant", "content": MAYA_PLAN},
-            {"role": "assistant", "content": MAYA_PLAN},
+            {"role": "assistant", "content": PRIYA_ATTESTED_PLAN},
+            {"role": "assistant", "content": PRIYA_ATTESTED_PLAN},
         ])
         text, error = planner.request_plan(
-            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+            PRIYA_TASK, ["list_dir", "write_file"], fake, config)
         check("the flawed plan is rejected", text is None and error,
               str(text))
         check("the rejection names the step", "Step 2" in error, error)
         check("the rejection names the deliverable",
-              "docs-index.md" in error, error)
+              "audit-index.md" in error, error)
         check("the rejection names verifiability",
               "machine-checkable" in error or "on trust" in error, error)
         check("the model was asked twice", len(seen_messages) == 2,
               str(len(seen_messages)))
         retry_feedback = seen_messages[1][-1]["content"]
         check("the retry feedback gives the exact clause to copy",
-              'Then "docs-index.md" indexes the files from step 1'
+              'Then "audit-index.md" indexes the files from step 1'
               in retry_feedback, retry_feedback[:400])
     finally:
         shutil.rmtree(workspace)
@@ -701,18 +711,40 @@ def t_request_plan_still_accepts_other_errors_on_attempt_two():
               text is not None and isinstance(steps, list) and len(seen_messages) == 2,
               str(steps))
 
-        fake_per_item, seen_per_item = _scripted([
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-        ])
-        text_per_item, steps_per_item = planner.request_plan(
-            MAYA_TASK, ["list_dir", "write_file"], fake_per_item, config)
-        check("request_plan still accepts per_item_instead_of_indexes on attempt 2",
-              text_per_item is not None and isinstance(steps_per_item, list)
-              and len(seen_per_item) == 2,
-              str(steps_per_item))
     finally:
         shutil.rmtree(workspace)
+
+
+def _assert_per_item_plan_rejected_on_attempt_two(name, plan_text):
+    workspace = tempfile.mkdtemp(prefix="per-item-gate-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": plan_text},
+            {"role": "assistant", "content": plan_text},
+        ])
+        text, error = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+        check(f"{name}: rejected on attempt 2", text is None and error,
+              str(text))
+        check(f"{name}: rejection names the deliverable",
+              "docs-index.md" in error, error)
+        check(f"{name}: rejection names verifiability",
+              "on trust" in error, error)
+        check(f"{name}: the model was asked twice",
+              len(seen_messages) == 2, str(len(seen_messages)))
+    finally:
+        shutil.rmtree(workspace)
+
+
+def t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "maya joined-segment plan", MAYA_PLAN)
+
+
+def t_request_plan_rejects_per_item_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "separate-clause per-item plan", PER_ITEM_PLAN)
 
 
 def main():
@@ -733,6 +765,8 @@ def main():
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()
     t_request_plan_still_accepts_other_errors_on_attempt_two()
+    t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two()
+    t_request_plan_rejects_per_item_plan_on_attempt_two()
     print("\nAll unverified-deliverable gate tests passed.")
 
 

@@ -50,7 +50,7 @@ def _legacy_covers_target(then: str) -> str | None:
 def _is_path_shaped(name: str) -> bool:
     if not name or any(character.isspace() for character in name):
         return False
-    return "/" in name or bool(regular_expression.search(r"\.[\w-]+$", name))
+    return "/" in name or bool(regular_expression.search(r"\.[A-Za-z][\w-]*$", name))
 
 
 def _named_file(then: str) -> str | None:

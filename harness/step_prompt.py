@@ -13,7 +13,17 @@ from __future__ import annotations
 import re as _re
 
 from . import graphcheck as _graphcheck
+from . import suggestions as _suggestions
 from .plan_model import PlanStep
+
+_WORKING_STEP = _re.compile(
+    r"\b(?:writ\w*|creat\w*|compil\w*|compar(?:e|es|ed|ing)|"
+    r"comput(?:e|es|ed|ing|ation)|calculat(?:e|es|ed|ing|ion)|"
+    r"reconcil(?:e|es|ed|ing)|subtract(?:s|ed|ing)?|"
+    r"total(?:s|ed|ing)?|sum|sums|summing|shortfall|"
+    r"generat\w*|determin(?:e|es|ed|ing)|produc\w*|build\w*|make|makes|making)\b",
+    _re.IGNORECASE,
+)
 
 # The plan frame (v0.8.1): every step prompt opens by explaining the
 # situation the executor is in. v0.6 scoped the prompt to the current step
@@ -175,6 +185,20 @@ def _output_files_line(output_files: list[str]) -> str:
             f"result to that file.\n")
 
 
+def _idioms_for_step(task: str, step: PlanStep) -> str:
+    """Known idioms for a step that computes or writes, matched on the
+    task. The planner already sees them; the executing step writes
+    the code, so it must see them too, or a known small-model gap
+    (such as ordering parts that are in stock) reappears at run time."""
+    if not _WORKING_STEP.search(step.instruction or ""):
+        return ""
+    found_idioms = _suggestions.for_task(task)
+    if not found_idioms:
+        return ""
+    return ("Known idioms for this kind of work, follow them:\n"
+            + _suggestions.render(found_idioms) + "\n")
+
+
 def _step_prompt(task: str, step: PlanStep, steps: list[PlanStep],
                  output_files: list[str], contract: str,
                  store_active: bool, feedback_message: str) -> str:
@@ -185,6 +209,7 @@ def _step_prompt(task: str, step: PlanStep, steps: list[PlanStep],
     prompt += FRAME_TEXT + "\n\n"
     prompt += _plan_outline(steps, step.id) + "\n"
     prompt += _operative_block(step, output_files)
+    prompt += _idioms_for_step(task, step)
     prompt += contract
     if store_active and step.output_path:
         prompt += _store_notice(step.output_path)

@@ -84,7 +84,10 @@ Checks:
                      still carries it on the second attempt is
                      rejected outright. Suppressed when the
                      per-item error already names the same step and
-                     target, so one flaw gets one finding.
+                     target, so one flaw gets one finding, and skipped
+                     when the step derives a filtered/computed result
+                     or neither the task nor any Intent names fields
+                     to preserve (attested_compile still warns).
   plan_narrowing     (WARN): a step compiles a deliverable where the
                      task or step Intent promises details for each/every
                      item (field, issue #37: Tomas's oldest appliance

@@ -101,6 +101,15 @@ def t_shortfall_idiom_does_not_hardcode_repair_job_layout():
         "Write every job with its part" not in idiom["body"], idiom["body"])
 
 
+def t_shortfall_idiom_ties_each_ordered_part_to_its_job():
+    idiom = next(
+        found for found in suggestions.SUGGESTIONS
+        if found["id"] == "order-only-the-shortfall"
+    )
+    check("the idiom asks for the job beside each ordered part",
+        "name the job it is for" in idiom["body"], idiom["body"])
+
+
 def t_unrelated_task_adds_nothing():
     write_step = PlanStep(
         id=1,
@@ -123,6 +132,7 @@ if __name__ == "__main__":
             t_unrelated_to_order_phrase_does_not_match,
             t_domain_shortfall_phrases_match,
             t_shortfall_idiom_does_not_hardcode_repair_job_layout,
+            t_shortfall_idiom_ties_each_ordered_part_to_its_job,
             t_unrelated_task_adds_nothing]:
         test_function()
     print("\nAll step idiom tests passed.")

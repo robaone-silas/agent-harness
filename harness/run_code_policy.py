@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 
@@ -9,6 +10,28 @@ def truncate_output(text: str, limit: int) -> str:
     if len(text) > limit:
         return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
     return text
+
+
+_STEP_RECORD_REFERENCE = re.compile(r"\.harness[/\\]runs\b|\bstep-\d+\.md\b")
+
+
+def references_step_records(code: str) -> bool:
+    """Whether a program opens the harness's step records. Those are
+    markdown logs of earlier tool calls (code, tracebacks, prose), so a
+    program parsing them as data turns log lines into records."""
+    return bool(_STEP_RECORD_REFERENCE.search(code))
+
+
+def step_record_parse_message(workspace_files: list[str]) -> str:
+    listed = ", ".join(workspace_files) if workspace_files else "the files your task names"
+    return (
+        "run_code did not run: this program opens the harness's step "
+        "records (.harness/runs/.../step-NN.md). Those are markdown logs "
+        "of earlier tool calls, not data, and parsing them turns log "
+        "lines into records. Open the original workspace files in your "
+        f"program instead: {listed}. Values an earlier step worked out "
+        "can be typed into the program directly."
+    )
 
 
 def validate_run_code_arguments(

@@ -831,6 +831,52 @@ def t_run_code_silent_program_that_writes_output_path_reports_kept():
         shutil.rmtree(workspace_dir)
 
 
+def t_run_code_refuses_to_parse_step_records_and_names_the_data_files():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "parts-inventory.csv").write_text("part,quantity\nfader,2\n")
+        Path(workspace_dir, "parts-order-list.txt").write_text("")
+        record = Path(workspace_dir, ".harness/runs/R/step-01.md")
+        record.parent.mkdir(parents=True)
+        record.write_text("# Step 1\nTraceback (most recent call last):\n")
+        error = assert_raises(ToolError, lambda: registry["run_code"]["func"]({
+            "code": "for line in open('.harness/runs/R/step-01.md'):\n    print(line)",
+            "output_path": "parts-order-list.txt"}),
+            "a program opening a step record is not run")
+        message = str(error)
+        check("the message names the workspace data file",
+              "parts-inventory.csv" in message, message)
+        check("the message does not list hidden store entries",
+              ".harness," not in message, message)
+        check("nothing was written to the output path",
+              Path(workspace_dir, "parts-order-list.txt").read_text() == "")
+        check("the step record error is not a safety refusal",
+              not isinstance(error, Refusal), type(error).__name__)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_with_typed_in_values_still_runs():
+    registry, workspace_dir = make_registry()
+    try:
+        result = registry["run_code"]["func"]({
+            "code": "stock = {'fader': 2}\nprint('step-free', stock['fader'])"})
+        check("a program that never opens step records runs", result.startswith("exit=0"), result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_runs_programs_on_workspace_files_named_like_step_records():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "step-01.md").write_text("Preheat the oven\n")
+        result = registry["run_code"]["func"]({"code": "print(open('step-01.md').read())"})
+        check("a workspace file named step-01.md is the user's data, and runs",
+              result.startswith("exit=0") and "Preheat" in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -870,6 +916,9 @@ if __name__ == "__main__":
                           t_run_code_keeps_the_file_the_program_wrote_to_output_path,
                           t_run_code_still_writes_stdout_over_an_untouched_earlier_file,
                           t_run_code_handles_program_deleting_existing_output_path,
-                          t_run_code_silent_program_that_writes_output_path_reports_kept]:
+                          t_run_code_silent_program_that_writes_output_path_reports_kept,
+                          t_run_code_refuses_to_parse_step_records_and_names_the_data_files,
+                          t_run_code_with_typed_in_values_still_runs,
+                          t_run_code_runs_programs_on_workspace_files_named_like_step_records]:
         test_function()
     print("\nAll run_code tests passed.")

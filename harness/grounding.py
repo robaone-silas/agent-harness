@@ -16,9 +16,18 @@ from .plan_model import PlanStep
 logger = logging.getLogger(__name__)
 
 
+def _tool_call_ran(sub_step) -> bool:
+    """A tool call that reached its tool and ran. A refused or failed
+    call (its result starts with ERROR:) opened nothing, so it never
+    counts as reading the files its arguments name."""
+    if not (sub_step.tool and sub_step.args):
+        return False
+    return not str(getattr(sub_step, "result", "") or "").startswith("ERROR:")
+
+
 def _sub_step_names_prior(sub_step, prior_output_paths: list[str]) -> bool:
     import json as _json
-    if not (sub_step.tool and sub_step.args):
+    if not _tool_call_ran(sub_step):
         return False
     dumped_arguments = _json.dumps(sub_step.args, default=str)
     return any(prior_output_path in dumped_arguments for prior_output_path in prior_output_paths)
@@ -84,7 +93,7 @@ def _find_missing_covered_items(covered_items: list[str], steps: list[PlanStep],
         if prior_step.id < current_step.id:
             argument_blobs.update(prior_step.touched_args or set())
     for sub_step in sub_steps:
-        if sub_step.tool and sub_step.args:
+        if _tool_call_ran(sub_step):
             argument_blobs.add(_json.dumps(sub_step.args, default=str))
     return [item for item in covered_items if not any(item in argument_blob for argument_blob in argument_blobs)]
 
@@ -142,6 +151,38 @@ def _named_read_sources(step: PlanStep) -> list[str]:
     return sorted(named_files)
 
 
+_READ_EACH_FROM_STEP = _re.compile(
+    r"\bread(?:s|ing)?\b[^.]*?\b(?:each|every|all)\b[^.]*?\bsteps?\s+(\d+)", _re.IGNORECASE)
+
+
+def _read_each_listed_sources(step: PlanStep, steps: list[PlanStep]) -> list[str]:
+    """Files a step promises to read one by one from an earlier listing
+    ("I read each house paper from step 1 and write ..."). The listing
+    step's recorded items are the promise. Only file-shaped items count,
+    so a listed folder draws no pushback, and hidden files (the harness
+    store, .env and other dotfiles) are never demanded."""
+    match = _READ_EACH_FROM_STEP.search(step.instruction or "")
+    if not match:
+        return []
+    listing_step = next((plan_step for plan_step in steps
+                         if plan_step.id == int(match.group(1)) and plan_step.id < step.id), None)
+    if listing_step is None:
+        return []
+    return [item for item in listing_step.source_items or []
+            if _is_filename_shaped(item, quoted=True) and not item.startswith(".")]
+
+
+def _missing_read_each_feedback(step: PlanStep, missing_sources: list[str]) -> str:
+    return (f"HARNESS: step {step.id} says to read each file from the "
+            f"earlier listing, but these files have not been read yet "
+            f"in this run: {', '.join(missing_sources)}. What this step "
+            f"writes about a file must come from its actual contents, "
+            f"not from its name. Read each of them now with read_file, "
+            f"then redo this step from what they contain. If a listed "
+            f"file genuinely is not a source for this step, answer "
+            f"DONE: again and say why in one sentence.")
+
+
 def _missing_named_reads_feedback(step: PlanStep, missing_sources: list[str]) -> str:
     return (f"HARNESS: step {step.id} names files to read, but these "
             f"named files have not been read yet in this run: "
@@ -170,6 +211,11 @@ def _gate_missing_coverage(step: PlanStep, steps: list[PlanStep],
         missing_items = _find_missing_covered_items(covered_items, steps, step, sub_steps)
         if missing_items:
             return _missing_covers_feedback(targets, missing_items)
+    listed_sources = _read_each_listed_sources(step, steps)
+    if listed_sources:
+        missing_sources = _find_missing_covered_items(listed_sources, steps, step, sub_steps)
+        if missing_sources:
+            return _missing_read_each_feedback(step, missing_sources)
     named_sources = _named_read_sources(step)
     if named_sources:
         missing_sources = _find_missing_covered_items(named_sources, steps, step, sub_steps)
@@ -179,7 +225,7 @@ def _gate_missing_coverage(step: PlanStep, steps: list[PlanStep],
 
 
 def _has_work_after_prior_read(sub_steps, read_index: int, prior_output_paths: list[str]) -> bool:
-    return any(sub_step.tool and not _sub_step_names_prior(sub_step, prior_output_paths)
+    return any(_tool_call_ran(sub_step) and not _sub_step_names_prior(sub_step, prior_output_paths)
                for sub_step in sub_steps[read_index + 1:])
 
 

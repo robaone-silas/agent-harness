@@ -103,6 +103,10 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
             return False
         return _is_in_harness_store(jail.root, resolved_path)
 
+    def _workspace_data_files() -> list[str]:
+        return sorted(entry.name for entry in jail.root.iterdir()
+                      if entry.is_file() and not entry.name.startswith("."))[:20]
+
     def t_exec(command: str) -> str:
         for b in blocked:
             if b in command:
@@ -123,6 +127,8 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         effective_output_path = None if ignored_store else output_path
         output_file_path = _run_code_policy.validate_run_code_arguments(
             code, effective_output_path, blocked, _resolve_for_write, ToolError, Refusal)
+        if _run_code_policy.references_step_records(code):
+            raise ToolError(_run_code_policy.step_record_parse_message(_workspace_data_files()))
         generated_script_path = _write_generated_script(jail, code)
         before_fingerprint = _run_code_policy.file_fingerprint(output_file_path)
         returncode, program_stdout, program_stderr = _run_code_runner.execute_sandboxed_script(

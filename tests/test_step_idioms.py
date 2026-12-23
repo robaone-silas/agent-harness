@@ -107,7 +107,11 @@ def t_shortfall_idiom_ties_each_ordered_part_to_its_job():
         if found["id"] == "order-only-the-shortfall"
     )
     check("the idiom asks for the job beside each ordered part",
-        "name the job it is for" in idiom["body"], idiom["body"])
+        "the job it is for" in idiom["body"], idiom["body"])
+    check("the job tie applies only when the needs come from jobs",
+        "When the needs come from jobs" in idiom["body"], idiom["body"])
+    check("the idiom no longer assumes every need is a repair",
+        "item being repaired" not in idiom["body"], idiom["body"])
 
 
 def t_unrelated_task_adds_nothing():

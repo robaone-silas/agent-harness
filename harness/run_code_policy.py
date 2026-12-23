@@ -12,7 +12,7 @@ def truncate_output(text: str, limit: int) -> str:
     return text
 
 
-_STEP_RECORD_REFERENCE = re.compile(r"\.harness[/\\]runs\b|\bstep-\d+\.md\b")
+_STEP_RECORD_REFERENCE = re.compile(r"\.harness[/\\]runs\b")
 
 
 def references_step_records(code: str) -> bool:

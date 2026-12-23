@@ -866,6 +866,17 @@ def t_run_code_with_typed_in_values_still_runs():
         shutil.rmtree(workspace_dir)
 
 
+def t_run_code_runs_programs_on_workspace_files_named_like_step_records():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "step-01.md").write_text("Preheat the oven\n")
+        result = registry["run_code"]["func"]({"code": "print(open('step-01.md').read())"})
+        check("a workspace file named step-01.md is the user's data, and runs",
+              result.startswith("exit=0") and "Preheat" in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
@@ -907,6 +918,7 @@ if __name__ == "__main__":
                           t_run_code_handles_program_deleting_existing_output_path,
                           t_run_code_silent_program_that_writes_output_path_reports_kept,
                           t_run_code_refuses_to_parse_step_records_and_names_the_data_files,
-                          t_run_code_with_typed_in_values_still_runs]:
+                          t_run_code_with_typed_in_values_still_runs,
+                          t_run_code_runs_programs_on_workspace_files_named_like_step_records]:
         test_function()
     print("\nAll run_code tests passed.")

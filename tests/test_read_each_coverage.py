@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from harness import loop, planner
+from harness.grounding import _read_each_listed_sources
 
 HOUSE_PAPERS = ["county-bill-2026.txt", "first-federal-statement.txt",
                 "furnace-paperwork.txt"]
@@ -24,7 +25,7 @@ LISTING_STEP = planner.PlanStep(
     id=1, instruction="I list the files in the folder",
     done_when="the output lists the house paper files", status="done",
     output_path=".harness/runs/X/step-01.md",
-    source_items=HOUSE_PAPERS + [".harness", "archive"])
+    source_items=HOUSE_PAPERS + [".harness", ".env", "archive"])
 
 
 def check(name, condition, detail=""):
@@ -59,9 +60,9 @@ def t_names_only_write_is_pushed_back_naming_unread_papers():
           "first-federal-statement.txt" in (feedback or ""), feedback or "")
     check("pushback skips the paper already read",
           "county-bill-2026.txt" not in (feedback or ""), feedback or "")
-    check("pushback skips folders and the harness store",
-          "archive" not in (feedback or "") and ".harness," not in (feedback or ""),
-          feedback or "")
+    demanded = _read_each_listed_sources(TOMAS_STEP, [LISTING_STEP, TOMAS_STEP])
+    check("only the listed papers are demanded, no folder or dotfile",
+          demanded == HOUSE_PAPERS, str(demanded))
 
 
 def t_reading_every_listed_paper_clears_the_coverage_stage():
@@ -95,11 +96,29 @@ def t_read_all_and_every_wordings_count():
               feedback is not None and "furnace-paperwork.txt" in feedback, feedback or "")
 
 
+def t_ready_is_not_a_read_verb():
+    step = write_step("I get ready to summarize every paper from step 1 into house-inventory.txt")
+    check("'ready' does not promise reads",
+          _read_each_listed_sources(step, [LISTING_STEP, step]) == [])
+
+
+def t_refused_call_naming_a_paper_is_not_a_read():
+    gate = planner._grounding_gate(TOMAS_STEP, [LISTING_STEP, TOMAS_STEP])
+    refused = loop.Step(n=2, thought="", tool="run_code",
+                        args={"code": "open('county-bill-2026.txt')\nopen('first-federal-statement.txt')\nopen('furnace-paperwork.txt')"},
+                        result="ERROR: run_code did not run", path="native")
+    feedback = gate([read_call(".harness/runs/X/step-01.md"), refused])
+    check("a failed call that names the papers does not count as reading them",
+          feedback is not None and "county-bill-2026.txt" in feedback, feedback or "")
+
+
 if __name__ == "__main__":
     for test_function in [
             t_names_only_write_is_pushed_back_naming_unread_papers,
             t_reading_every_listed_paper_clears_the_coverage_stage,
             t_step_without_read_each_wording_is_unchanged,
-            t_read_all_and_every_wordings_count]:
+            t_read_all_and_every_wordings_count,
+            t_ready_is_not_a_read_verb,
+            t_refused_call_naming_a_paper_is_not_a_read]:
         test_function()
     print("\nAll read-each coverage tests passed.")

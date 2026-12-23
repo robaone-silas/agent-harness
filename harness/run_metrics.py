@@ -32,8 +32,9 @@ def _collect_attempt_args(attempts: list[dict], step: PlanStep) -> None:
     """Dump every attempted sub-step's tool-call args onto the step,
     for the read-coverage audit (issue #17)."""
     import json as _json
+    from .grounding import _tool_call_ran
     attempted_sub_steps = [sub_step for attempt in attempts for sub_step in attempt.get("sub_steps") or []]
-    called_sub_steps = [sub_step for sub_step in attempted_sub_steps if sub_step.tool and sub_step.args]
+    called_sub_steps = [sub_step for sub_step in attempted_sub_steps if _tool_call_ran(sub_step)]
     step.touched_args |= {_json.dumps(sub_step.args, default=str) for sub_step in called_sub_steps}
 
 

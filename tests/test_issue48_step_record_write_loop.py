@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import loop
+from harness import loop, prompts
 from harness.config import Config
 from harness.plan_model import PlanStep
 from harness.step_prompt import _blocked_write_guidance, _step_prompt
@@ -172,6 +172,19 @@ def test_compile_step_run_code_store_path_redirects_to_done():
         shutil.rmtree(workspace_directory)
 
 
+def test_repeat_success_nudge_does_not_declare_the_step_complete():
+    # Dec 24 Marcus step 4 repeated a read of step 3's record before
+    # writing anything. The nudge told it the step was complete and
+    # to answer DONE, which was false: the deliverable was unwritten.
+    check("repeat nudge does not claim the step is complete",
+          "step is complete" not in prompts.REPEAT_SUCCESS_NUDGE,
+          prompts.REPEAT_SUCCESS_NUDGE)
+    check("repeat nudge says use the result and continue the step",
+          "already have" in prompts.REPEAT_SUCCESS_NUDGE
+          and "continue" in prompts.REPEAT_SUCCESS_NUDGE.lower(),
+          prompts.REPEAT_SUCCESS_NUDGE)
+
+
 PENDING_SCENARIOS = (
     "repeated blocked writes to one step record stop early, named reason",
 )
@@ -184,6 +197,7 @@ if __name__ == "__main__":
     test_prompt_tells_no_output_step_it_writes_nothing()
     test_read_step_blocked_write_redirects_to_done()
     test_compile_step_run_code_store_path_redirects_to_done()
+    test_repeat_success_nudge_does_not_declare_the_step_complete()
     for pending_scenario in PENDING_SCENARIOS:
         print(f"PENDING (not asserted): {pending_scenario}")
     print("all issue 104 checks passed")

@@ -66,11 +66,16 @@ LOOP_BREAKER = (
 
 # Fed back (not as an error) when the model repeats a call that SUCCEEDED.
 # Observed constantly on e2b: it redoubles the successful action instead of
-# saying DONE:. Treat the repeat as "I'm done but don't know how to say it".
+# saying DONE:. But a repeat can also land mid-step, before the deliverable
+# is written (issue #104, Marcus step 4 repeated a read), so the nudge must
+# not declare the step complete: it points at the result already in hand
+# and at the work that remains.
 REPEAT_SUCCESS_NUDGE = (
-    "HARNESS: that call already succeeded — repeating it changes nothing. "
-    "The step is complete. Do not call any more tools; answer starting "
-    "with \"DONE:\" now."
+    "HARNESS: that call already succeeded — repeating it changes nothing, "
+    "and you already have its result above. Continue this step from that "
+    "result: do the work that remains, writing the deliverable if this "
+    "step names one. Answer starting with \"DONE:\" only when the step's "
+    "work is actually complete."
 )
 
 # Sent (once) when the model answers DONE: immediately after a tool call

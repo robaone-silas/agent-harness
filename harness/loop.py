@@ -82,29 +82,42 @@ def _apply_refusal_hint(tool_result: str, tool_name: str, refusal_hint: str | No
     return tool_result
 
 
-def _run_tool_once(tool_def, tool_name, args, refusal_hint):
+def _run_tool_once(tool_def, tool_name, args, refusal_hint,
+                   refusal_hint_completes_step=False):
     """Run one fresh tool call, translating failures into result text.
 
     Returns (tool_result, outcome) with outcome "ok", "refused", or
     "error". A refusal is a safety boundary, not a failure of the
     work, but it still ends the call with an error-shaped result.
     A crashing tool never crashes the loop.
+
+    When the caller's guidance completes the step (issue #104: the
+    step names no output file, so a blocked store write means the
+    work is already recorded), a .harness-store refusal is guidance,
+    not an error: counting it invites a retry of the blocked path.
+    Other refusals keep counting.
     """
     try:
         tool_result = tool_def["func"](args)
-    except _tools.Refusal as e:
-        return _apply_refusal_hint(f"ERROR: {e}", tool_name, refusal_hint), "refused"
+    except _tools.Refusal as refusal:
+        guidance_result = _apply_refusal_hint(
+            f"ERROR: {refusal}", tool_name, refusal_hint)
+        if refusal_hint_completes_step and ".harness store" in str(refusal):
+            return guidance_result, "ok"
+        return guidance_result, "refused"
     except _tools.ToolError as e:
         return f"ERROR: {e}", "error"
     except Exception as e:  # never let a tool crash the loop
         return f"ERROR: tool crashed: {type(e).__name__}: {e}"[:500], "error"
     if getattr(tool_result, "store_path_ignored", False) and refusal_hint:
-        return _apply_refusal_hint(tool_result, tool_name, refusal_hint), "refused"
+        outcome = "ok" if refusal_hint_completes_step else "refused"
+        return _apply_refusal_hint(tool_result, tool_name, refusal_hint), outcome
     return tool_result, "ok"
 
 
 def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
-        only_tools=None, refusal_hint=None) -> RunResult:
+        only_tools=None, refusal_hint=None,
+        refusal_hint_completes_step=False) -> RunResult:
     """Run the agent loop. chat_fn(messages, tools) -> assistant message dict;
     inject a fake for tests. on_step(step) receives each Step for live display.
     done_gate(steps) -> str | None: consulted once before a DONE: is accepted;
@@ -117,6 +130,9 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
     result (issue #48): a refused write is actionable only when the
     feedback names where the work belongs, and only the caller (a
     plan step) knows that; the loop itself stays step-agnostic.
+    refusal_hint_completes_step: the guidance finishes the step
+    (issue #104, no output file named), so a .harness-store refusal
+    carrying it is not counted as an error.
 
     Budget accounting (v0.8.1): cfg.max_steps bounds the model's own
     turns. The harness's capped pushbacks (the done_gate, at most 2, and
@@ -258,7 +274,8 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
                 else:
                     last_call_key = call_key
                     tool_result, last_outcome = _run_tool_once(
-                        tool_def, tool_name, args, refusal_hint)
+                        tool_def, tool_name, args, refusal_hint,
+                        refusal_hint_completes_step)
                     if last_outcome == "ok":
                         last_success_key = call_key
                         errors = 0

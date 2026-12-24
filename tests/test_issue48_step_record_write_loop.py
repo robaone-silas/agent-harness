@@ -1,72 +1,189 @@
-"""Stub tests for the issue #48 recurrence: a step writes to its own
-step record, the .harness guard blocks every attempt, and the run
-fails honestly with no deliverable.
+"""Tests for issue #104: a step writes to its own step record, the
+.harness guard blocks every attempt, and no deliverable is created.
 
-Status: STUB, opened 2026-12-24 at Ansel's direction so his personal
-agent and Muse can both work the problem on one branch. The scenarios
-below are named and described but not yet asserted; each one is a
-pending check to turn red first, then fix, test-first. Nothing here
-passes or fails on behavior yet.
+Mechanism: intermediate read and compile steps name no output file.
+Their Then clauses attest ("the output shows..."), so the executor
+built no refusal hint, and the guard's only guidance was "write to
+the file your step names instead", naming a file that does not
+exist. The model retried the one path that can never accept the
+write until the consecutive-error budget ended the step.
 
 Field evidence (daily persona runs on main bb97f4eb, v0.8.10):
+2026-12-23 Priya and Marcus read steps looped on write_file to
+their step records; 2026-12-24 Marcus's compile step looped on
+run_code with output_path set to its step record. See issue #104.
 
-- 2026-12-23, Priya Nair and Marcus Bennett, same run: each step 2
-  was a pure read step. After reading its source correctly, the model
-  tried three times to write its extracted output to its own step
-  record path under .harness/runs/. Every write was blocked, step 3
-  never ran, and no deliverable was created. Honest failure, return
-  code 1, sources unchanged. Commented on closed issue #48:
-  https://github.com/robaone-silas/agent-harness/issues/48#issuecomment-8000327402
-- 2026-12-24, Marcus Bennett: the same loop through run_code. The
-  compile step ran correct code three times with output_path set to
-  its own step record; every attempt was blocked, so
-  parts-order-list.txt was never created. Commented on issue #48:
-  https://github.com/robaone-silas/agent-harness/issues/48#issuecomment-8039514784
+Fix shape asserted here: a step that names no output file is told
+plainly, in its prompt and again in blocked-write feedback, that it
+writes nothing, the harness records its output, and it should
+answer DONE. That feedback completes the step instead of counting
+as an error, because the work it tried to store is already done.
+A step that does name a deliverable keeps the existing behavior:
+feedback names the deliverable and the refusal counts, so the
+retry writes the real file. Honest failure is unchanged.
 
-Why it matters: the failure is honest, so nothing false ships. The
-cost is the whole task. The model had the right content in hand and
-spent its attempts writing to the one path that can never accept it,
-because the blocked-write guidance names a file the step does not
-name, or no file at all. One clear redirect would have finished the
-task.
+One scenario stays pending: repeated blocked writes to the same
+step record stopping early with a named reason. The guidance above
+removes the reason to repeat; an early-stop rule is separate
+machinery and stays unbuilt until field evidence asks for it.
 
-Candidate directions, undecided, for Ansel and both agents to weigh:
-
-1. Blocked-write feedback names the step's actual deliverable, from
-   the When or from a Then subject file, so the retry has a target.
-2. A pure read step is told plainly that it writes nothing and its
-   findings are recorded for it, before it tries.
-3. run_code with output_path inside .harness/ is refused up front
-   with the deliverable named, the same shape as the step-record
-   program policy in harness/run_code_policy.py.
-4. After the first blocked write to a step record, the next attempt
-   to the same path ends the step with a named reason instead of
-   burning the remaining attempts.
-
-Pending scenarios, in the order the evidence arrived:
-
-- A read step that tries to write to its step record is redirected
-  to finish without writing, and the following compile step runs.
-- A compile step whose blocked-write feedback names its deliverable
-  writes the deliverable on retry instead of looping.
-- run_code with output_path set to a step record is refused with
-  the deliverable named, and the retry writes the deliverable.
-- Repeated blocked writes to the same step record path stop early
-  with a named reason rather than exhausting the step budget.
+Run: python3 tests/test_issue48_step_record_write_loop.py
 """
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from harness import loop
+from harness.config import Config
+from harness.plan_model import PlanStep
+from harness.step_prompt import _blocked_write_guidance, _step_prompt
+
+
+def check(scenario_name, condition, evidence=""):
+    print(("PASS " if condition else "FAIL ") + scenario_name
+          + (f" -- {evidence}" if evidence and not condition else ""))
+    assert condition, f"{scenario_name}: {evidence}"
+
+
+READ_STEP = PlanStep(
+    id=2,
+    instruction='I read "gig-gear-notes.txt"',
+    done_when="the output shows the contents of the gig gear notes file",
+    output_path=".harness/runs/test-run/step-02.md",
+)
+COMPILE_STEP = PlanStep(
+    id=3,
+    instruction=("I compare the requirements from step 1 against the "
+                 "inventory from step 2 to determine needed parts"),
+    done_when="the output is a list of parts that need to be ordered",
+    output_path=".harness/runs/test-run/step-03.md",
+)
+WRITE_STEP = PlanStep(
+    id=4,
+    instruction='I write "parts-order-list.txt" with the determined order list',
+    done_when='"parts-order-list.txt" preserves customer, item, and status from steps 1 and 2',
+    output_path=".harness/runs/test-run/step-04.md",
+)
+
+
+def test_read_step_guidance_says_write_nothing_and_finish():
+    guidance = _blocked_write_guidance(READ_STEP, [])
+    check("read step guidance names no output file",
+          "names no output file" in guidance.text, guidance.text)
+    check("read step guidance says answer DONE",
+          "DONE" in guidance.text, guidance.text)
+    check("read step guidance completes the step",
+          guidance.completes_step is True, str(guidance))
+
+
+def test_compile_step_guidance_says_write_nothing_and_finish():
+    guidance = _blocked_write_guidance(COMPILE_STEP, [])
+    check("compile step guidance names no output file",
+          "names no output file" in guidance.text, guidance.text)
+    check("compile step guidance completes the step",
+          guidance.completes_step is True, str(guidance))
+
+
+def test_write_step_guidance_names_the_deliverable_and_counts():
+    guidance = _blocked_write_guidance(WRITE_STEP, ["parts-order-list.txt"])
+    check("write step guidance names the deliverable",
+          "parts-order-list.txt" in guidance.text, guidance.text)
+    check("write step guidance does not complete the step",
+          guidance.completes_step is False, str(guidance))
+
+
+def test_prompt_tells_no_output_step_it_writes_nothing():
+    prompt = _step_prompt(
+        "Make a work list", READ_STEP, [READ_STEP], [],
+        contract="", store_active=True, feedback_message="",
+        then_output_files=[])
+    check("prompt says the step names no output file",
+          "names no output file" in prompt, prompt)
+    check("prompt says do not write any file",
+          "Do not write any file" in prompt, prompt)
+
+
+def _run_loop_with_queued_calls(workspace_directory, queued_calls, guidance):
+    config = Config(workspace=workspace_directory, max_steps=6,
+                    step_max_steps=6, max_consecutive_errors=3)
+    remaining_calls = list(queued_calls)
+
+    def fake_chat(messages, tool_definitions):
+        return remaining_calls.pop(0)
+
+    return loop.run(
+        "extract the gear list", config, chat_fn=fake_chat,
+        refusal_hint=guidance.text,
+        refusal_hint_completes_step=guidance.completes_step)
+
+
+def test_read_step_blocked_write_redirects_to_done():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-read-")
+    try:
+        Path(workspace_directory, "gig-gear-notes.txt").write_text(
+            "Gear needing attention: spare cable.\n")
+        guidance = _blocked_write_guidance(READ_STEP, [])
+        queued_calls = [
+            {"role": "assistant", "content": "Reading.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "gig-gear-notes.txt"}}}]},
+            {"role": "assistant", "content": "Storing findings.",
+             "tool_calls": [{"function": {"name": "write_file", "arguments": {
+                 "path": ".harness/runs/test-run/step-02.md",
+                 "content": "spare cable"}}}]},
+            {"role": "assistant", "content": "DONE: gear list extracted."},
+        ]
+        run_result = _run_loop_with_queued_calls(
+            workspace_directory, queued_calls, guidance)
+        blocked_write_result = run_result.steps[1].result or ""
+        check("blocked write feedback says write nothing, answer DONE",
+              "names no output file" in blocked_write_result
+              and "DONE" in blocked_write_result, blocked_write_result)
+        check("read step finishes done instead of looping",
+              run_result.status == "done", run_result.status)
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
+def test_compile_step_run_code_store_path_redirects_to_done():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-compile-")
+    try:
+        guidance = _blocked_write_guidance(COMPILE_STEP, [])
+        queued_calls = [
+            {"role": "assistant", "content": "Computing the order.",
+             "tool_calls": [{"function": {"name": "run_code", "arguments": {
+                 "code": "print('keybed assembly: 1')",
+                 "output_path": ".harness/runs/test-run/step-03.md"}}}]},
+            {"role": "assistant", "content": "DONE: keybed assembly: 1."},
+        ]
+        run_result = _run_loop_with_queued_calls(
+            workspace_directory, queued_calls, guidance)
+        run_code_result = run_result.steps[0].result or ""
+        check("run_code program still ran and stdout is recorded",
+              "keybed assembly: 1" in run_code_result, run_code_result)
+        check("run_code feedback says write nothing, answer DONE",
+              "names no output file" in run_code_result, run_code_result)
+        check("compile step finishes done instead of looping",
+              run_result.status == "done", run_result.status)
+    finally:
+        shutil.rmtree(workspace_directory)
+
 
 PENDING_SCENARIOS = (
-    "read step redirected from its step record, compile step still runs",
-    "blocked-write feedback names the deliverable, retry writes it",
-    "run_code output_path to a step record refused with deliverable named",
     "repeated blocked writes to one step record stop early, named reason",
 )
 
 
-def report_pending_scenarios() -> None:
-    for scenario_description in PENDING_SCENARIOS:
-        print(f"PENDING (stub, not asserted): {scenario_description}")
-
-
 if __name__ == "__main__":
-    report_pending_scenarios()
+    test_read_step_guidance_says_write_nothing_and_finish()
+    test_compile_step_guidance_says_write_nothing_and_finish()
+    test_write_step_guidance_names_the_deliverable_and_counts()
+    test_prompt_tells_no_output_step_it_writes_nothing()
+    test_read_step_blocked_write_redirects_to_done()
+    test_compile_step_run_code_store_path_redirects_to_done()
+    for pending_scenario in PENDING_SCENARIOS:
+        print(f"PENDING (not asserted): {pending_scenario}")
+    print("all issue 104 checks passed")

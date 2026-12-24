@@ -230,6 +230,8 @@ def test_order_idiom_forbids_a_generic_job_label():
     check("order idiom says copy the item name exactly",
           "exactly as its record writes it" in rendered_idioms,
           rendered_idioms)
+    check("order idiom says the job is never the part itself",
+          "never the part itself" in rendered_idioms, rendered_idioms)
 
 
 PENDING_SCENARIOS = (

@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import loop, prompts
+from harness import loop, prompts, suggestions
 from harness.config import Config
 from harness.plan_model import PlanStep
 from harness.step_prompt import _blocked_write_guidance, _step_prompt
@@ -220,6 +220,18 @@ def test_repeat_read_returns_the_result_the_model_asked_for():
         shutil.rmtree(workspace_directory)
 
 
+def test_order_idiom_forbids_a_generic_job_label():
+    # Marcus attempt 2026-12-24-issue48c wrote "keybed assembly,1,
+    # Repair Job": the job tie present in shape, generic in content.
+    rendered_idioms = suggestions.render(
+        suggestions.for_task("Make a parts order list, what is in stock"))
+    check("order idiom forbids a generic job label",
+          "never a generic" in rendered_idioms, rendered_idioms)
+    check("order idiom says copy the item name exactly",
+          "exactly as its record writes it" in rendered_idioms,
+          rendered_idioms)
+
+
 PENDING_SCENARIOS = (
     "repeated blocked writes to one step record stop early, named reason",
 )
@@ -234,6 +246,7 @@ if __name__ == "__main__":
     test_compile_step_run_code_store_path_redirects_to_done()
     test_repeat_success_nudge_does_not_declare_the_step_complete()
     test_repeat_read_returns_the_result_the_model_asked_for()
+    test_order_idiom_forbids_a_generic_job_label()
     for pending_scenario in PENDING_SCENARIOS:
         print(f"PENDING (not asserted): {pending_scenario}")
     print("all issue 104 checks passed")

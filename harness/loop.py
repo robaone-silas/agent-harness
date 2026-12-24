@@ -56,20 +56,23 @@ def _extract_fallback(content: str) -> tuple[str, dict | None]:
     return thought, {"name": data["name"], "arguments": data.get("arguments", {})}
 
 
-def _repeat_answer(call_key, last_call_key, last_outcome, last_success_key):
+def _repeat_answer(call_key, last_call_key, last_outcome, last_success_key,
+                   last_tool_result=""):
     """Answer a repeated tool call without running the tool again.
 
     Returns (tool_result, outcome, counts_as_error), or None when the
-    call is fresh and should run. A repeat of a just-succeeded call
-    guides the model to DONE; any other repeat breaks the loop. A
-    repeat of a call that once succeeded never counts as an error,
-    because the tool never ran again; a repeat of a failed call
-    still counts, because that loop is failing work.
+    call is fresh and should run. A repeat of a succeeded call
+    returns the cached result with guidance to continue: withholding
+    the content the model asked for again gave it nothing new to act
+    on, and it re-read the same record until the budget ended
+    (issue #104). A repeat of a failed call breaks the loop and
+    still counts as an error, because that loop is failing work.
     """
     if call_key != last_call_key:
         return None
-    if last_outcome == "ok":
-        return prompts.REPEAT_SUCCESS_NUDGE, "nudged", False
+    if last_outcome in ("ok", "nudged") and call_key == last_success_key:
+        cached_result = f"{prompts.REPEAT_SUCCESS_NUDGE}\n{last_tool_result}"
+        return cached_result, "nudged", False
     return (f"ERROR: {prompts.LOOP_BREAKER}", "error",
             call_key != last_success_key)
 
@@ -168,6 +171,7 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
     # What the previous tool interaction was: None (no calls yet), "ok",
     # "error", or "nudged" (repeat-after-success nudge, which asks for DONE:).
     last_outcome: str | None = None
+    last_tool_result = ""  # cached for a repeated successful call
     error_pushback_sent = False
     gate_fires = 0  # done_gate pushbacks so far (capped at 2, v0.8.1 gate v2)
 
@@ -266,7 +270,8 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
             else:
                 call_key = (tool_name, json.dumps(args, sort_keys=True, default=str))
                 repeat = _repeat_answer(call_key, last_call_key,
-                                        last_outcome, last_success_key)
+                                        last_outcome, last_success_key,
+                                        last_tool_result)
                 if repeat is not None:
                     tool_result, last_outcome, counts_as_error = repeat
                     if counts_as_error:
@@ -276,6 +281,7 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
                     tool_result, last_outcome = _run_tool_once(
                         tool_def, tool_name, args, refusal_hint,
                         refusal_hint_completes_step)
+                    last_tool_result = str(tool_result)
                     if last_outcome == "ok":
                         last_success_key = call_key
                         errors = 0

@@ -185,6 +185,41 @@ def test_repeat_success_nudge_does_not_declare_the_step_complete():
           prompts.REPEAT_SUCCESS_NUDGE)
 
 
+def test_repeat_read_returns_the_result_the_model_asked_for():
+    # Marcus step 4 re-read step 3's record five times. Withholding
+    # the content behind a nudge gave it nothing new to act on; a
+    # repeated successful read returns the cached result with the
+    # guidance, so the model can continue from what it asked for.
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-repeat-")
+    try:
+        Path(workspace_directory, "step-03.md").write_text(
+            "keybed assembly: 1 (for Yamaha keyboard job)\n")
+        config = Config(workspace=workspace_directory, max_steps=6,
+                        step_max_steps=6, max_consecutive_errors=3)
+        queued_calls = [
+            {"role": "assistant", "content": "Reading step 3.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "step-03.md"}}}]},
+            {"role": "assistant", "content": "Reading step 3 again.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "step-03.md"}}}]},
+            {"role": "assistant", "content": "DONE: order list copied."},
+        ]
+        remaining_calls = list(queued_calls)
+        run_result = loop.run(
+            "write the order list", config,
+            chat_fn=lambda messages, tool_definitions: remaining_calls.pop(0))
+        repeat_result = run_result.steps[1].result or ""
+        check("repeat read returns the cached content",
+              "Yamaha keyboard" in repeat_result, repeat_result)
+        check("repeat read still carries the continue guidance",
+              "already succeeded" in repeat_result, repeat_result)
+        check("run finishes done", run_result.status == "done",
+              run_result.status)
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
 PENDING_SCENARIOS = (
     "repeated blocked writes to one step record stop early, named reason",
 )
@@ -198,6 +233,7 @@ if __name__ == "__main__":
     test_read_step_blocked_write_redirects_to_done()
     test_compile_step_run_code_store_path_redirects_to_done()
     test_repeat_success_nudge_does_not_declare_the_step_complete()
+    test_repeat_read_returns_the_result_the_model_asked_for()
     for pending_scenario in PENDING_SCENARIOS:
         print(f"PENDING (not asserted): {pending_scenario}")
     print("all issue 104 checks passed")

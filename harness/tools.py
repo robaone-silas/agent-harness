@@ -26,12 +26,18 @@ class Refusal(ToolError):
     is behaving correctly, so DONE: afterwards is accepted outright."""
 
 
+class HarnessStoreRefusal(Refusal):
+    """Refusal specifically for writes targeting the harness's own .harness store."""
+
+
 class ToolText(str):
     """String tool result carrying structured metadata for the agent loop."""
 
-    def __new__(cls, text: str, *, store_path_ignored: bool = False):
+    def __new__(cls, text: str, *, store_path_ignored: bool = False,
+                program_failed: bool = False):
         obj = super().__new__(cls, text)
         obj.store_path_ignored = store_path_ignored
+        obj.program_failed = program_failed
         return obj
 
 
@@ -88,7 +94,7 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         # runs without writing there so compute-only steps keep stdout.
         resolved = jail.resolve(path)
         if _is_in_harness_store(jail.root, resolved):
-            raise Refusal(
+            raise HarnessStoreRefusal(
                 f"{path!r} is inside the harness's own .harness store "
                 f"(run records, not deliverables) — write to the file "
                 f"your step names instead")
@@ -148,7 +154,8 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         result_text = _run_code_policy.format_run_code_result(
             returncode, program_stdout, program_stderr, effective_output_path,
             max_output_chars, action, kept_size=kept_size, store_note=store_note)
-        return ToolText(result_text, store_path_ignored=ignored_store)
+        return ToolText(result_text, store_path_ignored=ignored_store,
+                        program_failed=(returncode != 0))
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
         return _tools_fs.read_paged_file(

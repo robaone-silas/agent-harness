@@ -15,7 +15,9 @@ from dataclasses import dataclass
 
 from . import graphcheck as _graphcheck
 from . import suggestions as _suggestions
+from .grounding import _then_deliverable_outputs
 from .plan_model import PlanStep
+from .planlint_text import _FILE_PRODUCING_VERBS
 
 _WORKING_STEP = _re.compile(
     r"\b(?:writ\w*|creat\w*|compil\w*|compar(?:e|es|ed|ing)|"
@@ -167,31 +169,50 @@ class BlockedWriteGuidance:
     completes_step: bool
 
 
+_INPUT_PHRASE = _re.compile(
+    r"\b(?:from|using|based\s+on|against)\b"
+    r"(?:(?!\b(?:to|into|as)\b|,\s*then\b|[.;](?:\s|$)).)*",
+    _re.IGNORECASE,
+)
+
 _PRODUCE_WITH_FILE = _re.compile(
-    r"\b(?:writ\w*|creat\w*|sav\w*|produc\w*|generat\w*|draft\w*|"
-    r"append\w*|compil\w*)\b[^.]*?"
+    rf"\b(?:{_FILE_PRODUCING_VERBS})\b[^.]*?"
     r"(?:\"[^\"]+\.[A-Za-z0-9]+\"|[\w./-]+\.[A-Za-z0-9]+)",
     _re.IGNORECASE,
 )
+
+
+def _strip_input_phrases(instruction: str) -> str:
+    """Remove prepositional input-file phrases (from/using/based on/against)
+    before checking whether a produce verb names an output file."""
+    return _INPUT_PHRASE.sub(" ", instruction or "")
 
 
 def _step_names_no_output_file(step: PlanStep,
                                then_output_files: list[str]) -> bool:
     """Whether this step gathers or computes without producing a
     file: no Then names a deliverable, and the When pairs no produce
-    verb with a filename. Read steps and intermediate compile steps
-    land here; their output belongs in the harness's step record,
+    verb with a non-input filename. Read steps and intermediate compile
+    steps land here; their output belongs in the harness's step record,
     which the harness writes itself."""
     if then_output_files:
         return False
-    return not _PRODUCE_WITH_FILE.search(step.instruction or "")
+    without_inputs = _strip_input_phrases(step.instruction or "")
+    return not _PRODUCE_WITH_FILE.search(without_inputs)
 
 
-_NO_OUTPUT_FILE_GUIDANCE = (
-    "HARNESS: this step names no output file. Do not write any file: "
+_NO_OUTPUT_FILE_BODY = (
+    "this step names no output file. Do not write any file: "
     "the harness records this step's output itself, and later steps "
-    "read that record. If you have gathered or computed what this "
-    "step asks for, answer DONE now, stating the result."
+    "read that record."
+)
+_NO_OUTPUT_FILE_GUIDANCE = (
+    f"HARNESS: {_NO_OUTPUT_FILE_BODY} If you have gathered or computed "
+    f"what this step asks for, answer DONE now, stating the result."
+)
+_NO_OUTPUT_FILE_PROMPT_LINE = (
+    f"T{_NO_OUTPUT_FILE_BODY[1:]} Gather or compute what the step asks "
+    f"for, then answer DONE stating the result.\n"
 )
 
 
@@ -240,14 +261,16 @@ def _operative_block(step: PlanStep, output_files: list[str],
     block += f"This step is done when: {step.done_when or 'its instruction is complete'}\n"
     if output_files:
         block += _output_files_line(output_files)
-    elif _step_names_no_output_file(step, then_output_files or []):
-        # Issue #104: say it before the model tries to store its
-        # findings in its own step record and loops on the guard.
-        block += ("This step names no output file. Do not write any "
-                  "file: the harness records this step's output "
-                  "itself, and later steps read that record. Gather "
-                  "or compute what the step asks for, then answer "
-                  "DONE stating the result.\n")
+    else:
+        resolved_then_outputs = (
+            _then_deliverable_outputs(step)
+            if then_output_files is None
+            else then_output_files
+        )
+        if _step_names_no_output_file(step, resolved_then_outputs):
+            # Issue #104: say it before the model tries to store its
+            # findings in its own step record and loops on the guard.
+            block += _NO_OUTPUT_FILE_PROMPT_LINE
     return block
 
 

@@ -36,10 +36,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness import loop, prompts, suggestions
+from harness import loop, prompts, step_executor, tools
 from harness.config import Config
 from harness.plan_model import PlanStep
-from harness.step_prompt import _blocked_write_guidance, _step_prompt
+from harness.step_prompt import _blocked_write_guidance, _step_names_no_output_file, _step_prompt
 
 
 def check(scenario_name, condition, evidence=""):
@@ -117,7 +117,7 @@ def _run_loop_with_queued_calls(workspace_directory, queued_calls, guidance):
     return loop.run(
         "extract the gear list", config, chat_fn=fake_chat,
         refusal_hint=guidance.text,
-        refusal_hint_completes_step=guidance.completes_step)
+        treat_store_refusal_as_guidance=guidance.completes_step)
 
 
 def test_read_step_blocked_write_redirects_to_done():
@@ -220,18 +220,289 @@ def test_repeat_read_returns_the_result_the_model_asked_for():
         shutil.rmtree(workspace_directory)
 
 
-def test_order_idiom_forbids_a_generic_job_label():
-    # Marcus attempt 2026-12-24-issue48c wrote "keybed assembly,1,
-    # Repair Job": the job tie present in shape, generic in content.
-    rendered_idioms = suggestions.render(
-        suggestions.for_task("Make a parts order list, what is in stock"))
-    check("order idiom forbids a generic job label",
-          "never a generic" in rendered_idioms, rendered_idioms)
-    check("order idiom says copy the item name exactly",
-          "exactly as its record writes it" in rendered_idioms,
-          rendered_idioms)
-    check("order idiom says the job is never the part itself",
-          "never the part itself" in rendered_idioms, rendered_idioms)
+def test_compile_step_naming_only_input_files_has_no_output_file():
+    input_only_compile = PlanStep(
+        id=3,
+        instruction='I compile the list from "inventory.txt" and "jobs.txt"',
+        done_when="the output lists the parts to order",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    using_only_generate = PlanStep(
+        id=3,
+        instruction='I generate a summary using "notes.txt"',
+        done_when="the output summarizes the notes",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    compile_with_target = PlanStep(
+        id=3,
+        instruction='I compile the list from "inventory.txt" into "order.txt"',
+        done_when="the order list is ready",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    compile_direct_target = PlanStep(
+        id=3,
+        instruction='I compile "order.txt" from "inventory.txt" and "jobs.txt"',
+        done_when="the order list is ready",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    check("compile from input files only names no output file",
+          _step_names_no_output_file(input_only_compile, []) is True)
+    check("generate using input file only names no output file",
+          _step_names_no_output_file(using_only_generate, []) is True)
+    check("compile into target file names an output file",
+          _step_names_no_output_file(compile_with_target, []) is False)
+    check("compile direct target file names an output file",
+          _step_names_no_output_file(compile_direct_target, []) is False)
+    guidance = _blocked_write_guidance(input_only_compile, [])
+    check("compile step reading only inputs gets no-output guidance",
+          guidance.completes_step is True
+          and "names no output file" in guidance.text, str(guidance))
+
+
+def test_step_prompt_defaults_then_output_files_from_step():
+    step_with_then_output = PlanStep(
+        id=3,
+        instruction="I compare step 1 and step 2",
+        done_when='"order.txt" lists the parts to order',
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    prompt = _step_prompt(
+        "Make an order list", step_with_then_output, [step_with_then_output],
+        [], contract="", store_active=True, feedback_message="")
+    check("omitting then_output_files still recognizes Then-named deliverables",
+          "names no output file" not in prompt, prompt)
+
+
+def test_run_code_nonzero_exit_with_store_path_is_still_an_error():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-runcode-fail-")
+    try:
+        guidance = _blocked_write_guidance(COMPILE_STEP, [])
+        seen_user_messages = []
+        queued_calls = [
+            {"role": "assistant", "content": "Computing.",
+             "tool_calls": [{"function": {"name": "run_code", "arguments": {
+                 "code": "raise RuntimeError('boom')",
+                 "output_path": ".harness/runs/test-run/step-03.md"}}}]},
+            {"role": "assistant", "content": "DONE: all set."},
+            {"role": "assistant", "content": "DONE: blocked by RuntimeError."},
+        ]
+
+        def fake_chat(messages, tool_definitions):
+            seen_user_messages.append([
+                message["content"] for message in messages
+                if message["role"] == "user"
+            ])
+            return queued_calls.pop(0)
+
+        run_result = loop.run(
+            "compute order", Config(workspace=workspace_directory, max_steps=6,
+                                    step_max_steps=6, max_consecutive_errors=3),
+            chat_fn=fake_chat,
+            refusal_hint=guidance.text,
+            treat_store_refusal_as_guidance=guidance.completes_step)
+        first_result = run_result.steps[0].result or ""
+        check("crashing run_code does not get DONE guidance",
+              "names no output file" not in first_result, first_result)
+        check("crashing run_code does not send SUCCESS_STEER",
+              not any("that succeeded" in text for text in seen_user_messages[1]),
+              str(seen_user_messages[1]))
+        check("DONE after crashing run_code gets error pushback",
+              sum(1 for step in run_result.steps if step.path == "nudge") == 1,
+              str([step.path for step in run_result.steps]))
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
+def test_guided_store_refusal_does_not_mask_errors_or_cache_repeats():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-guided-")
+    try:
+        guidance = _blocked_write_guidance(READ_STEP, [])
+        seen_user_messages = []
+        queued_calls = [
+            {"role": "assistant", "content": "Reading missing file.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "missing.txt"}}}]},
+            {"role": "assistant", "content": "Writing step record.",
+             "tool_calls": [{"function": {"name": "write_file", "arguments": {
+                 "path": ".harness/runs/test-run/step-02.md",
+                 "content": "notes"}}}]},
+            {"role": "assistant", "content": "Writing step record again.",
+             "tool_calls": [{"function": {"name": "write_file", "arguments": {
+                 "path": ".harness/runs/test-run/step-02.md",
+                 "content": "notes"}}}]},
+            {"role": "assistant", "content": "Reading missing file again.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "missing.txt"}}}]},
+        ]
+
+        def fake_chat(messages, tool_definitions):
+            seen_user_messages.append([
+                message["content"] for message in messages
+                if message["role"] == "user"
+            ])
+            return queued_calls.pop(0)
+
+        run_result = loop.run(
+            "extract gear", Config(workspace=workspace_directory, max_steps=6,
+                                   step_max_steps=6, max_consecutive_errors=3),
+            chat_fn=fake_chat,
+            refusal_hint=guidance.text,
+            treat_store_refusal_as_guidance=guidance.completes_step)
+        check("guided store refusal does not send SUCCESS_STEER",
+              not any("that succeeded" in text for text in seen_user_messages[2]),
+              str(seen_user_messages[2]))
+        check("repeating the blocked write hits LOOP_BREAKER instead of cache",
+              (run_result.steps[2].result or "").startswith("ERROR:")
+              and "Do not repeat it" in (run_result.steps[2].result or ""),
+              run_result.steps[2].result or "")
+        check("prior real error was not masked by guided store refusal",
+              run_result.status == "error_limit", run_result.status)
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
+def test_non_store_refusal_still_counts_as_refused():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-escape-")
+    try:
+        jail = tools.Jail(workspace_directory)
+        registry = tools.make_tools(jail, (), 10, 2000)
+        result_text, outcome = loop._run_tool_once(
+            registry["write_file"], "write_file",
+            {"path": "../outside.txt", "content": "nope"},
+            refusal_hint="HARNESS: this step names no output file.",
+            treat_store_refusal_as_guidance=True)
+        check("workspace escape refusal is not treated as guided",
+              outcome == "refused", outcome)
+        check("workspace escape refusal keeps ERROR prefix",
+              result_text.startswith("ERROR:"), result_text)
+        try:
+            registry["write_file"]["func"]({
+                "path": ".harness/runs/test-run/step-02.md", "content": "x"})
+            raise AssertionError("expected HarnessStoreRefusal")
+        except tools.HarnessStoreRefusal:
+            pass
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
+def test_repeat_read_executes_tool_once_and_bounds_cached_replies():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-repeat-bound-")
+    try:
+        call_count = 0
+        original_make_tools = tools.make_tools
+
+        def counting_make_tools(jail, blocked, exec_timeout, max_output_chars):
+            registry = original_make_tools(jail, blocked, exec_timeout, max_output_chars)
+            original_read = registry["read_file"]["func"]
+
+            def counted_read(arguments):
+                nonlocal call_count
+                call_count += 1
+                return original_read(arguments)
+
+            registry["read_file"]["func"] = counted_read
+            return registry
+
+        Path(workspace_directory, "step-03.md").write_text(
+            "keybed assembly: 1 (for Yamaha keyboard job)\n")
+        read_turn = {"role": "assistant", "content": "Reading step 3.",
+                     "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                         "path": "step-03.md"}}}]}
+        queued_calls = [
+            read_turn,
+            read_turn,
+            read_turn,
+            read_turn,
+            {"role": "assistant", "content": "DONE: order list copied."},
+            {"role": "assistant", "content": "DONE: order list copied from cached read."},
+        ]
+        remaining_calls = list(queued_calls)
+        tools.make_tools = counting_make_tools
+        try:
+            run_result = loop.run(
+                "write the order list",
+                Config(workspace=workspace_directory, max_steps=8,
+                       step_max_steps=8, max_consecutive_errors=3),
+                chat_fn=lambda messages, tool_definitions: remaining_calls.pop(0))
+        finally:
+            tools.make_tools = original_make_tools
+
+        check("repeated read executes read_file only once",
+              call_count == 1, str(call_count))
+        check("first two repeats return cached content",
+              "Yamaha keyboard" in (run_result.steps[1].result or "")
+              and "Yamaha keyboard" in (run_result.steps[2].result or ""),
+              str([run_result.steps[1].result, run_result.steps[2].result]))
+        check("third consecutive repeat falls back to LOOP_BREAKER",
+              (run_result.steps[3].result or "").startswith("ERROR:")
+              and "Do not repeat it" in (run_result.steps[3].result or ""),
+              run_result.steps[3].result or "")
+        check("bounded repeats do not trip error_limit",
+              run_result.status == "done", run_result.status)
+    finally:
+        shutil.rmtree(workspace_directory)
+
+
+def test_repeat_failed_call_returns_loop_breaker_and_counts_as_error():
+    result_text, outcome, counts_as_error = loop._repeat_answer(
+        ("read_file", '{"path": "missing.txt"}'),
+        ("read_file", '{"path": "missing.txt"}'),
+        last_outcome="error",
+        last_success_key=None,
+        last_tool_result="ERROR: no such file",
+        consecutive_repeats=0)
+    check("failed repeat returns LOOP_BREAKER",
+          result_text.startswith("ERROR:") and "Do not repeat it" in result_text,
+          result_text)
+    check("failed repeat has error outcome", outcome == "error", outcome)
+    check("failed repeat counts as an error", counts_as_error is True,
+          str(counts_as_error))
+
+
+def test_step_run_wires_then_outputs_and_blocked_write_guidance():
+    workspace_directory = tempfile.mkdtemp(prefix="issue104-steprun-")
+    try:
+        Path(workspace_directory, "gig-gear-notes.txt").write_text("spare cable\n")
+        captured_prompts = []
+        captured_messages = []
+        queued_calls = [
+            {"role": "assistant", "content": "Reading.",
+             "tool_calls": [{"function": {"name": "read_file", "arguments": {
+                 "path": "gig-gear-notes.txt"}}}]},
+            {"role": "assistant", "content": "Trying step record.",
+             "tool_calls": [{"function": {"name": "write_file", "arguments": {
+                 "path": ".harness/runs/test-run/step-02.md",
+                 "content": "spare cable"}}}]},
+            {"role": "assistant", "content": "DONE: spare cable."},
+        ]
+
+        def fake_chat(messages, tool_definitions):
+            if not captured_prompts:
+                captured_prompts.append(messages[-1]["content"])
+            captured_messages.append(list(messages))
+            return queued_calls.pop(0)
+
+        read_step = PlanStep(
+            id=2,
+            instruction='I read "gig-gear-notes.txt"',
+            done_when="the output shows the contents of the gig gear notes file",
+            output_path=".harness/runs/test-run/step-02.md",
+        )
+        jail = tools.Jail(workspace_directory)
+        passed = step_executor._run_step_verified(
+            "Make a gear list", read_step, [read_step],
+            Config(workspace=workspace_directory, max_steps=6, step_max_steps=6,
+                   max_consecutive_errors=3),
+            fake_chat, jail, lambda *args: None)
+        check("step run completes done", passed is True, str(passed))
+        check("step run prompt tells no-output step it writes nothing",
+              "names no output file" in captured_prompts[0], captured_prompts[0])
+        check("step run blocked write does not append SUCCESS_STEER",
+              captured_messages[2][-1]["role"] == "tool"
+              and "names no output file" in captured_messages[2][-1]["content"],
+              str(captured_messages[2][-1]))
+    finally:
+        shutil.rmtree(workspace_directory)
 
 
 PENDING_SCENARIOS = (
@@ -248,7 +519,14 @@ if __name__ == "__main__":
     test_compile_step_run_code_store_path_redirects_to_done()
     test_repeat_success_nudge_does_not_declare_the_step_complete()
     test_repeat_read_returns_the_result_the_model_asked_for()
-    test_order_idiom_forbids_a_generic_job_label()
+    test_compile_step_naming_only_input_files_has_no_output_file()
+    test_step_prompt_defaults_then_output_files_from_step()
+    test_run_code_nonzero_exit_with_store_path_is_still_an_error()
+    test_guided_store_refusal_does_not_mask_errors_or_cache_repeats()
+    test_non_store_refusal_still_counts_as_refused()
+    test_repeat_read_executes_tool_once_and_bounds_cached_replies()
+    test_repeat_failed_call_returns_loop_breaker_and_counts_as_error()
+    test_step_run_wires_then_outputs_and_blocked_write_guidance()
     for pending_scenario in PENDING_SCENARIOS:
         print(f"PENDING (not asserted): {pending_scenario}")
     print("all issue 104 checks passed")

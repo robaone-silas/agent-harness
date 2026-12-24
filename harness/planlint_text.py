@@ -70,14 +70,16 @@ _ANSWER_ONLY = re.compile(
     r"don['’]t (?:create|write) a file",
     re.IGNORECASE,
 )
+_FILE_PRODUCING_VERBS = (
+    r"writ\w*|creat\w*|sav\w*|produc\w*|compil\w*|generat\w*|draft\w*|append\w*"
+)
 _WRITE_VERB = re.compile(
     r"\b(?:writ\w*|creat\w*|sav\w*|produc\w*|compil\w*|generat\w*|"
     r"draft\w*)\b",
     re.IGNORECASE,
 )
 _PRODUCE_VERB = re.compile(
-    r"\b(?:writ\w*|creat\w*|sav\w*|produc\w*|compil\w*|generat\w*|"
-    r"draft\w*|append\w*|runs?|running|execut\w*)\b",
+    rf"\b(?:{_FILE_PRODUCING_VERBS}|runs?|running|execut\w*)\b",
     re.IGNORECASE,
 )
 _STEP_REF = re.compile(r"\bstep\s+(\d+)\b", re.IGNORECASE)

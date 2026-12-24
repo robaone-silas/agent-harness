@@ -224,7 +224,7 @@ class _StepRun:
             "chat_fn": self.chat_fn, "on_step": on_step, "done_gate": gate,
             "only_tools": self.only_tools,
             "refusal_hint": blocked_write_guidance.text,
-            "refusal_hint_completes_step": blocked_write_guidance.completes_step,
+            "treat_store_refusal_as_guidance": blocked_write_guidance.completes_step,
         }
         try:
             run_result = loop.run(prompt, sub_run_config, **sub_run_options)

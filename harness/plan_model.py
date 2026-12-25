@@ -32,8 +32,8 @@ class PlanStep:
     source_items: list = field(default_factory=list)  # names this step produced (v0.8.1 covers)
     tool_summary: str = ""  # harness-computed "tools used; output size" line
     budget: int = 0  # effective turn budget for this step (issue #14)
-    touched_args: set = field(default_factory=set)  # dumped tool-call args
-    # from this step's completed attempts (issue #17 read coverage)
+    touched_args: set = field(default_factory=set)  # read path records
+    # ({"path": ...}) from completed attempts (issues #17 and #100)
 
 
 # Dynamic per-step budgets (issue #14): a flat cap judged every step

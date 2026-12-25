@@ -27,14 +27,17 @@ Checks:
                      (field: "a one-line description" became "the content").
   per_item_instead_of_indexes (ERROR): a listing step followed by a
                      step carrying at least two unmatched per-item
-                     containment Then clauses against the same target
+                     containment segments against the same target
                      and no indexes or accounts_for clause for that
                      target (field, issue #5: Priya's
                      `"audit-index.md" contains an entry for "<file>"`
                      times six; field, issue #76: the same shape in
                      the planner's `"docs-index.md" has one entry
                      for <file>` phrasing, verb "has", filename
-                     unquoted). Completeness expressed that way
+                     unquoted; field, issue #89: the segments joined
+                     into one Then clause, or every file packed into
+                     one segment's list, count the same as separate
+                     clauses). Completeness expressed that way
                      matches no verifier and rests entirely on trust.
                      The feedback names the one-clause forms and when
                      each applies: accounts_for for filenames alone,
@@ -81,7 +84,10 @@ Checks:
                      still carries it on the second attempt is
                      rejected outright. Suppressed when the
                      per-item error already names the same step and
-                     target, so one flaw gets one finding.
+                     target, so one flaw gets one finding, and skipped
+                     when the step derives a filtered/computed result
+                     or neither the task nor any Intent names fields
+                     to preserve (attested_compile still warns).
   plan_narrowing     (WARN): a step compiles a deliverable where the
                      task or step Intent promises details for each/every
                      item (field, issue #37: Tomas's oldest appliance
@@ -139,6 +145,7 @@ from .planlint_text import (  # noqa: F401
     _is_deliverable_clause,
     _mentions,
     _move_destinations,
+    _per_item_segment_count,
     _per_item_target,
     _plan_text,
     _then_clauses,
@@ -198,9 +205,10 @@ def _lint_unparsed_clause(
     state: _LintState,
     per_item_counts: dict[str, int],
 ) -> None:
-    target = _per_item_target(clause)
-    if target:
-        per_item_counts[target] = per_item_counts.get(target, 0) + 1
+    target_and_segment_count = _per_item_segment_count(clause)
+    if target_and_segment_count is not None:
+        target, segment_count = target_and_segment_count
+        per_item_counts[target] = per_item_counts.get(target, 0) + segment_count
     if _CHECKY.search(clause):
         detail = f"Step {step_id}: Then reads like a check but matches no verifier — it will be taken on trust: {clause[:80]}"
         state.findings.append(LintFinding(step_id, "warn", "unparseable_check", detail))

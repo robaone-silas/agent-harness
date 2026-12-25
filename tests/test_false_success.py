@@ -103,6 +103,23 @@ def t_floor_ignores_quoted_non_file_text():
         shutil.rmtree(d)
 
 
+def t_floor_ignores_quoted_numbers_and_versions():
+    """Persona run 2026-12-22 (Maya): 'the output contains exactly
+    "42.0"' failed as a missing file named 42.0 and turned a correct
+    run into step_failed. A file extension starts with a letter."""
+    d = tempfile.mkdtemp(prefix="issue22-")
+    try:
+        res = verify.verify_step(['the output contains exactly "42.0"',
+                                  'the output shows version "1.2.3"'], _ctx(d))
+        check("quoted numbers and versions are not missing files",
+              res.ok, str(res.checks))
+        res = verify.verify_step(['the output is written to "notes.v2"'], _ctx(d))
+        check("a letter-led extension still names a file",
+              not res.ok, str(res.checks))
+    finally:
+        shutil.rmtree(d)
+
+
 def t_floor_skips_absence_intent_clauses():
     d = tempfile.mkdtemp(prefix="issue22-")
     try:

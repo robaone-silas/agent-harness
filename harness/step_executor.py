@@ -16,11 +16,12 @@ from . import indexing as _indexing
 from . import loop
 from . import verify as _verify
 from .config import Config
-from .grounding import _grounding_gate, _then_named_outputs
+from .grounding import _grounding_gate, _then_deliverable_outputs, _then_named_outputs
 from .plan_model import PlanStep, step_budget
 from .run_metrics import (_is_content_bearing_pass, _record_attempt_metrics,
                           _write_step_to_store)
-from .step_prompt import _graph_contract_block, _refusal_hint, _step_prompt
+from .step_prompt import (_blocked_write_guidance, _graph_contract_block,
+                          _step_prompt)
 
 
 def _index_describe(chat_fn, name: str, content: str) -> str:
@@ -143,20 +144,28 @@ class _StepRun:
             return True
         # Issue #48: files the step's Thens name that its When does not.
         # The prompt presents them as the step's output file, and a
-        # refused write's feedback names them.
+        # refused write's feedback names them. Issue #104: a step
+        # naming no output file gets guidance that completes it
+        # instead of feedback naming a file that does not exist.
         output_files = _then_named_outputs(self.step)
-        refusal_hint = _refusal_hint(output_files)
+        then_output_files = _then_deliverable_outputs(self.step)
+        blocked_write_guidance = _blocked_write_guidance(
+            self.step, then_output_files)
         last_verification_result = None
         for _ in range(1 + self.config.verify_retries):
-            prompt = self.prompt(output_files, contract)
-            outcome, last_verification_result = self.attempt(prompt, sub_run_config, gate, refusal_hint)
+            prompt = self.prompt(output_files, contract, then_output_files)
+            outcome, last_verification_result = self.attempt(
+                prompt, sub_run_config, gate, blocked_write_guidance)
             if outcome is not None:
                 return outcome
         return self.waive(last_verification_result)
 
-    def prompt(self, output_files: list[str], contract: str) -> str:
+    def prompt(self, output_files: list[str], contract: str,
+               then_output_files: list[str]) -> str:
         store_active = self.run_store is not None
-        return _step_prompt(self.task, self.step, self.steps, output_files, contract, store_active, self.feedback_message)
+        return _step_prompt(self.task, self.step, self.steps, output_files,
+                            contract, store_active, self.feedback_message,
+                            then_output_files=then_output_files)
 
     def try_indexing_primitive(self) -> bool:
         """Indexing primitive: when the step carries an `indexes` clause,
@@ -202,7 +211,8 @@ class _StepRun:
         touched_paths = list(source_items) + [target_path]
         self.step.touched_args |= {_json.dumps({"path": name}) for name in touched_paths}
 
-    def attempt(self, prompt: str, sub_run_config: Config, gate, refusal_hint):
+    def attempt(self, prompt: str, sub_run_config: Config, gate,
+                blocked_write_guidance):
         """One executor sub-run and its verification.
 
         Returns (True/False, result) when the step is settled, or
@@ -212,7 +222,9 @@ class _StepRun:
 
         sub_run_options = {
             "chat_fn": self.chat_fn, "on_step": on_step, "done_gate": gate,
-            "only_tools": self.only_tools, "refusal_hint": refusal_hint,
+            "only_tools": self.only_tools,
+            "refusal_hint": blocked_write_guidance.text,
+            "treat_store_refusal_as_guidance": blocked_write_guidance.completes_step,
         }
         try:
             run_result = loop.run(prompt, sub_run_config, **sub_run_options)

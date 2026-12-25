@@ -6,11 +6,13 @@ the model can write verifiable plans and sometimes does (Maya and Priya
 both passed genuinely verified in the Dec 7 re-run evaluation), but the
 same scenarios flip day to day. Maya's docs-index plan carries a
 verifiable completeness check on some days and only attested prose on
-others: a single aggregate count clause, "has three entries, one for
-each file from step 1", which matches no verifier and rests entirely
-on trust. The daily runner's review refuses such plans, but the
-production harness has no equivalent gate: a plan that parses is
-accepted on the second attempt even with ERROR findings, and the
+others: attested prose such as Priya's single aggregate count clause,
+"has three entries, one for each file from step 1", which matches no
+verifier and rests entirely on trust. (Maya's joined per-item clause
+is the per-item error's shape since issue #89.) The daily runner's
+review refuses such plans, but the production harness has no
+equivalent gate: a plan that parses is accepted on the second
+attempt even with ERROR findings, and the
 attested_compile finding is only a WARN.
 
 The gate, Slice 1 of the verifiable-plans plan: a planlint ERROR,
@@ -48,9 +50,11 @@ MAYA_TASK = ("Make a docs index: for each of api-notes.md, deploy.md, "
              "one-line description of what the document is about. "
              "Write it to docs-index.md.")
 
-# Exact Nov 2 Maya step 2 Then: one aggregate count clause, no parsed
-# verifier, below the per-item threshold of 2 clauses (issue #76 shape
-# is two or more per-item clauses; this is one clause).
+# Exact Nov 2 Maya step 2 Then: three per-item entry segments joined
+# into one clause, no parsed verifier. Counting clauses put it below
+# the per-item threshold (issue #89); counting segments fires the
+# per-item error, which suppresses this gate's error for the same
+# step and target, one flaw one finding.
 MAYA_PLAN = """Feature: Docs index
   Scenario: Step 1 - List the documents
     Intent: know exactly which documents must be included in the index
@@ -100,7 +104,8 @@ PER_ITEM_PLAN = """Feature: Docs index
     Then "docs-index.md" has one entry for deploy.md
 """
 
-COMPILE_TASK = "Compile the contents of alpha.txt and beta.txt into compiled-list.txt."
+COMPILE_TASK = ("Compile alpha.txt and beta.txt into compiled-list.txt with "
+                "the customer, item, and status of each record.")
 
 COMPILE_PLAN = """Feature: Compile a list
   Scenario: Step 1 - Read the sources
@@ -131,9 +136,14 @@ def findings_for(task, plan_text, code):
 
 
 def t_maya_single_clause_plan_is_an_error():
-    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
-    check("maya single-clause plan fires once", len(errors) == 1,
+    errors = findings_for(MAYA_TASK, MAYA_PLAN,
+                          "per_item_instead_of_indexes")
+    check("maya joined-segment plan fires the per-item error once",
+          len(errors) == 1,
           str([(finding.step_id, finding.detail) for finding in errors]))
+    check("maya joined-segment plan does not double-report unverified",
+          findings_for(MAYA_TASK, MAYA_PLAN,
+                       "unverified_deliverable") == [])
     check("the error is on the compile step", errors[0].step_id == 2,
           str(errors[0].step_id))
     check("the error is error level, it blocks",
@@ -225,13 +235,14 @@ def t_per_item_plan_fires_only_the_per_item_error():
 
 
 def t_retry_feedback_gives_one_exact_clause_to_copy():
-    errors = findings_for(MAYA_TASK, MAYA_PLAN, "unverified_deliverable")
+    errors = findings_for(PRIYA_TASK, PRIYA_ATTESTED_PLAN,
+                          "unverified_deliverable")
     detail = errors[0].detail
-    indexes_clause = '"docs-index.md" indexes the files from step 1'
+    indexes_clause = '"audit-index.md" indexes the files from step 1'
     check("listing-shaped gather gets the exact indexes clause",
           f"Then {indexes_clause}" in detail
           and verify.parse_then(indexes_clause)
-          == ("indexes", "docs-index.md", None),
+          == ("indexes", "audit-index.md", None),
           detail)
     check("feedback keeps every other step untouched",
           "Keep every other step and clause exactly as written"
@@ -248,7 +259,7 @@ def t_retry_feedback_gives_one_exact_clause_to_copy():
     When I compile the notes and write summary.md
     Then "summary.md" contains the compiled summary
 """
-    step3_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
+    step3_errors = findings_for("Compile alpha.txt and beta.txt into summary.md with the customer, item, and status of each record.",
                                 three_step_plan, "unverified_deliverable")
     preserves_clause = ('"summary.md" preserves customer, item, and '
                         'status from step 2')
@@ -272,7 +283,8 @@ def t_multi_step_reads_preserve_all_read_steps():
     When I compile the notes and write work_list.txt
     Then "work_list.txt" contains the work list
 """
-    errors = findings_for("Compile work_list.txt.", two_read_plan, "unverified_deliverable")
+    errors = findings_for("Compile work_list.txt with the customer, item, and status of each job.",
+                          two_read_plan, "unverified_deliverable")
     two_clause = '"work_list.txt" preserves customer, item, and status from steps 1 and 2'
     check("two read steps emit steps 1 and 2",
           len(errors) == 1 and f"Then {two_clause}" in errors[0].detail
@@ -300,8 +312,9 @@ def t_multi_step_reads_preserve_all_read_steps():
     When I compile all details and write house_papers_list.txt
     Then "house_papers_list.txt" contains the inventory
 """
-    five_errors = findings_for("Inventory house papers.", five_read_plan, "unverified_deliverable")
-    five_clause = '"house_papers_list.txt" preserves customer, item, and status from steps 1 through 5'
+    five_errors = findings_for("Inventory house papers with the name, date, and amount of each paper.",
+                               five_read_plan, "unverified_deliverable")
+    five_clause = '"house_papers_list.txt" preserves name, date, and amount from steps 1 through 5'
     check("five read steps keep all intermediate steps via steps 1 through 5",
           len(five_errors) == 1 and f"Then {five_clause}" in five_errors[0].detail
           and verify.parse_then(five_clause) == ("preserves", "house_papers_list.txt", None)
@@ -322,7 +335,7 @@ def t_multi_step_reads_preserve_all_read_steps():
     When I compile the notes and write summary.md
     Then "summary.md" contains the compiled summary
 """
-    list_read_errors = findings_for("Compile alpha.txt and beta.txt into summary.md.",
+    list_read_errors = findings_for("Compile alpha.txt and beta.txt into summary.md with the customer, item, and status of each record.",
                                     list_then_two_reads_plan, "unverified_deliverable")
     list_read_clause = '"summary.md" preserves customer, item, and status from steps 2 and 3'
     check("list-then-multi-read points only to the read steps",
@@ -347,7 +360,8 @@ def t_multi_step_reads_preserve_all_read_steps():
     When I compile the notes and write out/summary.md
     Then "out/summary.md" contains the summary
 """
-    gap_errors = findings_for("Compile summary.", non_contiguous_plan, "unverified_deliverable")
+    gap_errors = findings_for("Compile a summary with the customer, item, and status of each record.",
+                              non_contiguous_plan, "unverified_deliverable")
     gap_clause = '"out/summary.md" preserves customer, item, and status from steps 1, 3, and 4'
     check("non-contiguous read steps format as Oxford comma list",
           len(gap_errors) == 1 and f"Then {gap_clause}" in gap_errors[0].detail
@@ -365,7 +379,7 @@ def t_multi_clause_compile_step_scopes_replacement_to_target():
     Then "work_list.txt" contains the work list
     Then "repair-amp.txt" remains unchanged
 """
-    errors = findings_for("Write work_list.txt without changing repair-amp.txt.",
+    errors = findings_for("Write work_list.txt with the customer, item, and status of each job, without changing repair-amp.txt.",
                           multi_clause_plan, "unverified_deliverable")
     check("feedback scopes replacement to the target deliverable Then clause(s)",
           len(errors) == 1
@@ -640,23 +654,23 @@ def t_request_plan_rejects_the_flawed_plan_on_attempt_two():
     try:
         config = Config(workspace=workspace)
         fake, seen_messages = _scripted([
-            {"role": "assistant", "content": MAYA_PLAN},
-            {"role": "assistant", "content": MAYA_PLAN},
+            {"role": "assistant", "content": PRIYA_ATTESTED_PLAN},
+            {"role": "assistant", "content": PRIYA_ATTESTED_PLAN},
         ])
         text, error = planner.request_plan(
-            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+            PRIYA_TASK, ["list_dir", "write_file"], fake, config)
         check("the flawed plan is rejected", text is None and error,
               str(text))
         check("the rejection names the step", "Step 2" in error, error)
         check("the rejection names the deliverable",
-              "docs-index.md" in error, error)
+              "audit-index.md" in error, error)
         check("the rejection names verifiability",
               "machine-checkable" in error or "on trust" in error, error)
         check("the model was asked twice", len(seen_messages) == 2,
               str(len(seen_messages)))
         retry_feedback = seen_messages[1][-1]["content"]
         check("the retry feedback gives the exact clause to copy",
-              'Then "docs-index.md" indexes the files from step 1'
+              'Then "audit-index.md" indexes the files from step 1'
               in retry_feedback, retry_feedback[:400])
     finally:
         shutil.rmtree(workspace)
@@ -701,18 +715,143 @@ def t_request_plan_still_accepts_other_errors_on_attempt_two():
               text is not None and isinstance(steps, list) and len(seen_messages) == 2,
               str(steps))
 
-        fake_per_item, seen_per_item = _scripted([
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-            {"role": "assistant", "content": PER_ITEM_PLAN},
-        ])
-        text_per_item, steps_per_item = planner.request_plan(
-            MAYA_TASK, ["list_dir", "write_file"], fake_per_item, config)
-        check("request_plan still accepts per_item_instead_of_indexes on attempt 2",
-              text_per_item is not None and isinstance(steps_per_item, list)
-              and len(seen_per_item) == 2,
-              str(steps_per_item))
     finally:
         shutil.rmtree(workspace)
+
+
+def _assert_per_item_plan_rejected_on_attempt_two(name, plan_text):
+    workspace = tempfile.mkdtemp(prefix="per-item-gate-test-")
+    try:
+        config = Config(workspace=workspace)
+        fake, seen_messages = _scripted([
+            {"role": "assistant", "content": plan_text},
+            {"role": "assistant", "content": plan_text},
+        ])
+        text, error = planner.request_plan(
+            MAYA_TASK, ["list_dir", "write_file"], fake, config)
+        check(f"{name}: rejected on attempt 2", text is None and error,
+              str(text))
+        check(f"{name}: rejection names the deliverable",
+              "docs-index.md" in error, error)
+        check(f"{name}: rejection names verifiability",
+              "on trust" in error, error)
+        check(f"{name}: the model was asked twice",
+              len(seen_messages) == 2, str(len(seen_messages)))
+    finally:
+        shutil.rmtree(workspace)
+
+
+def t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "maya joined-segment plan", MAYA_PLAN)
+
+
+def t_request_plan_rejects_per_item_plan_on_attempt_two():
+    _assert_per_item_plan_rejected_on_attempt_two(
+        "separate-clause per-item plan", PER_ITEM_PLAN)
+
+
+PARTS_ORDER_TASK = ("Make a parts order list for my current repair jobs: what I "
+                    "need to order, based on what each job needs and what is "
+                    "already in stock. Write it in a file I can keep, and do "
+                    "not change the original records.")
+
+PARTS_ORDER_PLAN = """Feature: Parts order list
+  Scenario: Step 1 - Read the repair records
+    Intent: know exactly what parts are needed for all current repair jobs
+    When I read "repair-mackie-mixer.txt" and "repair-yamaha-keyboard.txt"
+    Then the output shows the parts each job needs
+  Scenario: Step 2 - Read the stock
+    Intent: know the quantity of each part currently in stock
+    When I read "parts-inventory.csv"
+    Then the output shows the stock levels
+  Scenario: Step 3 - Write the order list
+    When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt
+    Then "parts-order-list.txt" contains the parts to order
+"""
+
+
+def t_unnamed_fields_draw_no_invented_preserves_clause():
+    """Field failure, Marcus parts order (2026-12-21): the task names no
+    fields, so the gate fell back to "customer, item, and status" and
+    demanded every customer in an order list. Correct lists failed that
+    check (one run reported failure) or passed only when it was waived.
+    With no named fields there is no clause to copy, so no blocking
+    error; the advisory attested_compile warning still names the trust."""
+    unverified = findings_for(PARTS_ORDER_TASK, PARTS_ORDER_PLAN, "unverified_deliverable")
+    check("no blocking error when no fields are named", unverified == [],
+          str([finding.detail for finding in unverified]))
+    attested = findings_for(PARTS_ORDER_TASK, PARTS_ORDER_PLAN, "attested_compile")
+    check("the advisory attested_compile warning still fires",
+          len(attested) == 1 and attested[0].step_id == 3,
+          str([(finding.step_id, finding.detail) for finding in attested]))
+
+
+
+def t_result_deriving_step_draws_no_preserves_clause_even_with_fields():
+    """preserves means every source value survives. A step that
+    compares, calculates, or determines its result keeps only what the
+    computation selects, so the gate must not demand it, whatever
+    fields the task names."""
+    task_with_fields = ("Make an order list with the customer and part of each "
+                        "job that stock cannot cover.")
+    errors = findings_for(task_with_fields, PARTS_ORDER_PLAN, "unverified_deliverable")
+    check("a compare step gets no preserves demand", errors == [],
+          str([finding.detail for finding in errors]))
+    compile_plan = PARTS_ORDER_PLAN.replace(
+        "When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+        "When I compile the needs from step 1 and the stock from step 2 into parts-order-list.txt")
+    compile_errors = findings_for(task_with_fields, compile_plan, "unverified_deliverable")
+    check("a plain compile step with named fields still gets the preserves clause",
+          len(compile_errors) == 1
+          and "preserves customer and part from steps 1 and 2" in compile_errors[0].detail,
+          str([finding.detail for finding in compile_errors]))
+
+def t_verb_phrase_in_intent_is_not_a_field():
+    """The step 2 Intent "know the quantity of each part currently in
+    stock" produced the field "know the quantity" and the clause
+    "preserves know the quantity from steps 1 and 2"."""
+    from harness.planlint_fields import _extract_fields_from_text
+    fields = _extract_fields_from_text(
+        "know the quantity of each part currently in stock")
+    check("a leading cognition verb is not part of a field",
+          "know the quantity" not in fields, str(fields))
+
+
+def t_noun_ambiguous_field_words_are_preserved():
+    from harness.planlint_fields import _extract_fields_from_text
+    fields = _extract_fields_from_text(
+        "with the record id and check amount of each item")
+    check("noun-ambiguous field names survive intact",
+          fields == ["record id", "check amount"], str(fields))
+    verb_fields = _extract_fields_from_text(
+        "check the status of each repair")
+    check("verb + article phrase is still rejected as a field",
+          "check the status" not in verb_fields, str(verb_fields))
+
+
+def t_non_deriving_compile_words_do_not_bypass_gate():
+    task_with_fields = ("Make an inventory with the customer and item of each record.")
+    for when_clause in (
+        "When I compile the computer inventory from step 1 into inventory.txt",
+        "When I compile the totally unsorted items from step 1 into inventory.txt",
+    ):
+        plan = PARTS_ORDER_PLAN.replace(
+            "When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+            when_clause,
+        ).replace("parts-order-list.txt", "inventory.txt")
+        errors = findings_for(task_with_fields, plan, "unverified_deliverable")
+        check(f"non-deriving phrase still draws unverified_deliverable: {when_clause}",
+              len(errors) == 1, str([finding.detail for finding in errors]))
+
+    determine_intent_plan = PARTS_ORDER_PLAN.replace(
+        "When I compare the needs from step 1 against the stock from step 2 and write parts-order-list.txt",
+        "    Intent: determine the customer, item, and status of each record\n"
+        "    When I compile the records from step 1 and step 2 into inventory.txt",
+    ).replace("parts-order-list.txt", "inventory.txt")
+    errors = findings_for(task_with_fields, determine_intent_plan, "unverified_deliverable")
+    check("determine in Intent on a compile step does not bypass unverified_deliverable",
+          len(errors) == 1, str([finding.detail for finding in errors]))
 
 
 def main():
@@ -733,6 +872,13 @@ def main():
     t_request_plan_rejects_the_flawed_plan_on_attempt_two()
     t_request_plan_accepts_the_corrected_plan()
     t_request_plan_still_accepts_other_errors_on_attempt_two()
+    t_request_plan_rejects_the_maya_joined_segment_plan_on_attempt_two()
+    t_request_plan_rejects_per_item_plan_on_attempt_two()
+    t_unnamed_fields_draw_no_invented_preserves_clause()
+    t_result_deriving_step_draws_no_preserves_clause_even_with_fields()
+    t_verb_phrase_in_intent_is_not_a_field()
+    t_noun_ambiguous_field_words_are_preserved()
+    t_non_deriving_compile_words_do_not_bypass_gate()
     print("\nAll unverified-deliverable gate tests passed.")
 
 

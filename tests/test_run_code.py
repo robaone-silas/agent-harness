@@ -101,18 +101,26 @@ def t_run_code_output_path_escape_refused():
         shutil.rmtree(workspace_dir)
 
 
-def t_run_code_output_path_inside_harness_store_refused():
-    # Issue #22: .harness is run records, not deliverables. A step that
-    # saves its output there has delivered nothing, so refuse at the
-    # moment of the write, exactly as write_file does.
+def t_run_code_output_path_inside_harness_store_runs_without_writing():
+    # Issue #22: .harness is run records, not deliverables, so nothing
+    # is ever written there. Field failure, Marcus parts order
+    # (2026-12-21): a compute-only step named its own step record as
+    # output_path because the step prompt says its output is stored
+    # there; refusing the whole call threw away correct computations
+    # until the step ran out of turns. The program now runs, its output
+    # comes back (and lands in the step record), and no file is written.
     registry, workspace_dir = make_registry()
     try:
-        try:
-            registry["run_code"]["func"]({
-                "code": "print('x')", "output_path": ".harness/answer.txt"})
-            check("harness store refused", False, "no exception raised")
-        except Refusal:
-            check("harness store refused", True)
+        result = registry["run_code"]["func"]({
+            "code": "print('keybed assembly: 1')",
+            "output_path": ".harness/runs/X/step-03.md"})
+        check("the program ran and its output came back",
+              result.startswith("exit=0") and "keybed assembly: 1" in result,
+              result)
+        check("nothing was written into the harness store",
+              not Path(workspace_dir, ".harness/runs/X/step-03.md").exists())
+        check("the result explains the ignored output_path",
+              ".harness" in result and "not written" in result, result)
     finally:
         shutil.rmtree(workspace_dir)
 
@@ -548,6 +556,7 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
     try:
         config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
                         max_consecutive_errors=3)
+        seen_user_messages = []
         queued_calls = [
             {"role": "assistant", "content": "Writing to .harness.",
              "tool_calls": [{"function": {"name": "run_code",
@@ -558,6 +567,7 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
         ]
 
         def fake_chat(messages, tool_defs):
+            seen_user_messages.append([m["content"] for m in messages if m["role"] == "user"])
             return queued_calls.pop(0)
 
         run_result = loop.run(
@@ -566,9 +576,74 @@ def t_run_code_refusal_triggers_refusal_hint_in_loop():
             chat_fn=fake_chat,
             refusal_hint="Write deliverables to answer.txt instead.",
         )
-        check("refusal hint appended on run_code refusal",
-              "Write deliverables to answer.txt instead." in (run_result.steps[0].result or ""),
-              str(run_result.steps[0].result))
+        first_result = run_result.steps[0].result or ""
+        check("a .harness output_path still gets the step's output-file hint",
+              "Write deliverables to answer.txt instead." in first_result,
+              first_result)
+        check("and the program still ran",
+              first_result.startswith("exit=0"), first_result)
+        check("deliverable-bearing .harness misroute does not send SUCCESS_STEER",
+              not any("that succeeded" in text for text in seen_user_messages[1]),
+              str(seen_user_messages[1]))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_harness_output_path_without_refusal_hint_succeeds_in_loop():
+    workspace_dir = tempfile.mkdtemp(prefix="run-code-compute-")
+    try:
+        config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
+                        max_consecutive_errors=3)
+        seen_user_messages = []
+        queued_calls = [
+            {"role": "assistant", "content": "Computing.",
+             "tool_calls": [{"function": {"name": "run_code",
+                                          "arguments": {
+                                              "code": "print('4')",
+                                              "output_path": ".harness/step-01.md"}}}]},
+            {"role": "assistant", "content": "DONE: computed 4."},
+        ]
+
+        def fake_chat(messages, tool_defs):
+            seen_user_messages.append([m["content"] for m in messages if m["role"] == "user"])
+            return queued_calls.pop(0)
+
+        run_result = loop.run("compute count", config, chat_fn=fake_chat)
+        check("compute-only .harness output_path sends SUCCESS_STEER",
+              any("that succeeded" in text for text in seen_user_messages[1]),
+              str(seen_user_messages[1]))
+        check("compute-only run finishes done", run_result.status == "done", run_result.status)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_stdout_magic_phrase_does_not_trigger_refusal_hint():
+    workspace_dir = tempfile.mkdtemp(prefix="run-code-magic-")
+    try:
+        config = Config(workspace=workspace_dir, max_steps=4, step_max_steps=4,
+                        max_consecutive_errors=3)
+        queued_calls = [
+            {"role": "assistant", "content": "Writing normal file.",
+             "tool_calls": [{"function": {"name": "run_code",
+                                          "arguments": {
+                                              "code": "print('so its output was not written there')",
+                                              "output_path": "answer.txt"}}}]},
+            {"role": "assistant", "content": "DONE: wrote answer.txt."},
+        ]
+
+        def fake_chat(messages, tool_defs):
+            return queued_calls.pop(0)
+
+        run_result = loop.run(
+            "write output",
+            config,
+            chat_fn=fake_chat,
+            refusal_hint="Write deliverables to answer.txt instead.",
+        )
+        first_result = run_result.steps[0].result or ""
+        check("normal output_path does not attach refusal_hint when stdout contains magic phrase",
+              "Write deliverables to answer.txt instead." not in first_result,
+              first_result)
     finally:
         shutil.rmtree(workspace_dir)
 
@@ -685,12 +760,129 @@ def t_run_code_handles_closed_refusal_fd_without_bypass():
         shutil.rmtree(outside_dir)
 
 
+def t_run_code_keeps_the_file_the_program_wrote_to_output_path():
+    """Field failure, Marcus parts order (2026-12-21): the program
+    wrote the correct order list to parts-order-list.txt itself, named
+    the same file as output_path, and printed a status line. The
+    harness then wrote that stdout over the list, so the deliverable
+    became "Calculation complete and written to parts-order-list.txt"."""
+    registry, workspace_dir = make_registry()
+    try:
+        program = (
+            "with open('order.txt', 'w') as order_file:\n"
+            "    order_file.write('keybed assembly,1\\n')\n"
+            "print('Order list written to order.txt')\n")
+        result = registry["run_code"]["func"]({
+            "code": program, "output_path": "order.txt"})
+        check("the program's own file content survives",
+              Path(workspace_dir, "order.txt").read_text() == "keybed assembly,1\n",
+              repr(Path(workspace_dir, "order.txt").read_text()))
+        check("the result says the program's file was kept",
+              "kept" in result and "order.txt" in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_still_writes_stdout_over_an_untouched_earlier_file():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "answer.txt").write_text("stale\n")
+        registry["run_code"]["func"]({
+            "code": "print('fresh')", "output_path": "answer.txt"})
+        check("stdout replaces a file the program did not write",
+              Path(workspace_dir, "answer.txt").read_text() == "fresh\n",
+              repr(Path(workspace_dir, "answer.txt").read_text()))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_handles_program_deleting_existing_output_path():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "answer.txt").write_text("stale\n")
+        result = registry["run_code"]["func"]({
+            "code": "import os\nos.remove('answer.txt')\nprint('rebuilt')",
+            "output_path": "answer.txt",
+        })
+        check("deleting pre-existing output_path does not crash",
+              result.startswith("exit=0"), result)
+        check("stdout replaces deleted pre-existing output_path",
+              Path(workspace_dir, "answer.txt").read_text() == "rebuilt\n",
+              repr(Path(workspace_dir, "answer.txt").read_text()))
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_silent_program_that_writes_output_path_reports_kept():
+    registry, workspace_dir = make_registry()
+    try:
+        program = (
+            "with open('order.txt', 'w') as order_file:\n"
+            "    order_file.write('keybed assembly,1\\n')\n"
+        )
+        result = registry["run_code"]["func"]({
+            "code": program, "output_path": "order.txt"})
+        check("silent program's written file survives",
+              Path(workspace_dir, "order.txt").read_text() == "keybed assembly,1\n",
+              repr(Path(workspace_dir, "order.txt").read_text()))
+        check("silent program reports kept file instead of 'printed nothing'",
+              "kept" in result and "printed nothing" not in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_refuses_to_parse_step_records_and_names_the_data_files():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "parts-inventory.csv").write_text("part,quantity\nfader,2\n")
+        Path(workspace_dir, "parts-order-list.txt").write_text("")
+        record = Path(workspace_dir, ".harness/runs/R/step-01.md")
+        record.parent.mkdir(parents=True)
+        record.write_text("# Step 1\nTraceback (most recent call last):\n")
+        error = assert_raises(ToolError, lambda: registry["run_code"]["func"]({
+            "code": "for line in open('.harness/runs/R/step-01.md'):\n    print(line)",
+            "output_path": "parts-order-list.txt"}),
+            "a program opening a step record is not run")
+        message = str(error)
+        check("the message names the workspace data file",
+              "parts-inventory.csv" in message, message)
+        check("the message does not list hidden store entries",
+              ".harness," not in message, message)
+        check("nothing was written to the output path",
+              Path(workspace_dir, "parts-order-list.txt").read_text() == "")
+        check("the step record error is not a safety refusal",
+              not isinstance(error, Refusal), type(error).__name__)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_with_typed_in_values_still_runs():
+    registry, workspace_dir = make_registry()
+    try:
+        result = registry["run_code"]["func"]({
+            "code": "stock = {'fader': 2}\nprint('step-free', stock['fader'])"})
+        check("a program that never opens step records runs", result.startswith("exit=0"), result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
+def t_run_code_runs_programs_on_workspace_files_named_like_step_records():
+    registry, workspace_dir = make_registry()
+    try:
+        Path(workspace_dir, "step-01.md").write_text("Preheat the oven\n")
+        result = registry["run_code"]["func"]({"code": "print(open('step-01.md').read())"})
+        check("a workspace file named step-01.md is the user's data, and runs",
+              result.startswith("exit=0") and "Preheat" in result, result)
+    finally:
+        shutil.rmtree(workspace_dir)
+
+
 if __name__ == "__main__":
     for test_function in [t_run_code_returns_program_output,
                           t_run_code_writes_exact_stdout_to_output_path,
                           t_run_code_failure_writes_no_output_file,
                           t_run_code_output_path_escape_refused,
-                          t_run_code_output_path_inside_harness_store_refused,
+                          t_run_code_output_path_inside_harness_store_runs_without_writing,
                           t_run_code_blocked_code_refused,
                           t_run_code_empty_code_rejected,
                           t_run_code_generated_script_not_listed_as_deliverable,
@@ -717,7 +909,16 @@ if __name__ == "__main__":
                           t_run_code_allows_workspace_io_and_stdlib_computation,
                           t_grep_files_skips_symlinks_outside_jail,
                           t_run_code_refusal_triggers_refusal_hint_in_loop,
+                          t_run_code_harness_output_path_without_refusal_hint_succeeds_in_loop,
+                          t_run_code_stdout_magic_phrase_does_not_trigger_refusal_hint,
                           t_run_code_blocks_chdir_and_dir_fd_escape,
-                          t_run_code_handles_closed_refusal_fd_without_bypass]:
+                          t_run_code_handles_closed_refusal_fd_without_bypass,
+                          t_run_code_keeps_the_file_the_program_wrote_to_output_path,
+                          t_run_code_still_writes_stdout_over_an_untouched_earlier_file,
+                          t_run_code_handles_program_deleting_existing_output_path,
+                          t_run_code_silent_program_that_writes_output_path_reports_kept,
+                          t_run_code_refuses_to_parse_step_records_and_names_the_data_files,
+                          t_run_code_with_typed_in_values_still_runs,
+                          t_run_code_runs_programs_on_workspace_files_named_like_step_records]:
         test_function()
     print("\nAll run_code tests passed.")

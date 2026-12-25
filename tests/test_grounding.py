@@ -374,6 +374,26 @@ def t_gate_texts_warn_against_reading_own_step_file():
           stage2 or "")
 
 
+def t_refused_program_naming_the_prior_output_is_not_a_read():
+    """PR 102 review: run_code refuses programs that open step records,
+    but the refused call still named the prior output path and cleared
+    the gate, though the model never saw the data."""
+    prior = planner.PlanStep(id=1, instruction='I read "parts-inventory.csv"', done_when="x",
+                             status="done", output_path=".harness/runs/X/step-01.md")
+    step = planner.PlanStep(id=2, instruction="I calculate the order",
+                            done_when="the output has the order",
+                            output_path=".harness/runs/X/step-02.md")
+    gate = planner._grounding_gate(step, [prior, step])
+    refused = loop.Step(n=1, thought="", tool="run_code",
+                        args={"code": "print(open('.harness/runs/X/step-01.md').read())"},
+                        result="ERROR: run_code did not run", path="native")
+    wrote = loop.Step(n=2, thought="", tool="write_file",
+                      args={"path": "order.txt", "content": "x"}, result="wrote", path="native")
+    feedback = gate([refused, wrote])
+    check("a refused call naming the prior output draws the unread pushback",
+          feedback is not None and "without having read" in feedback, feedback or "")
+
+
 if __name__ == "__main__":
     for fn in [t_gate_blocks_first_done_then_accepts, t_gate_capped_at_two_pushbacks,
                t_no_gate_no_change,
@@ -382,6 +402,7 @@ if __name__ == "__main__":
                t_step2_reading_via_exec_cat_counts_as_grounded,
                t_gate_second_stage_read_but_changed_nothing,
                t_step1_has_no_gate,
-               t_gate_texts_warn_against_reading_own_step_file]:
+               t_gate_texts_warn_against_reading_own_step_file,
+               t_refused_program_naming_the_prior_output_is_not_a_read]:
         fn()
     print("\nAll grounding gate tests passed.")

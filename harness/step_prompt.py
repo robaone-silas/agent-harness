@@ -11,9 +11,22 @@ working.
 from __future__ import annotations
 
 import re as _re
+from dataclasses import dataclass
 
 from . import graphcheck as _graphcheck
+from . import suggestions as _suggestions
+from .grounding import _then_deliverable_outputs
 from .plan_model import PlanStep
+from .planlint_text import _FILE_PRODUCING_VERBS
+
+_WORKING_STEP = _re.compile(
+    r"\b(?:writ\w*|creat\w*|compil\w*|compar(?:e|es|ed|ing)|"
+    r"comput(?:e|es|ed|ing|ation)|calculat(?:e|es|ed|ing|ion)|"
+    r"reconcil(?:e|es|ed|ing)|subtract(?:s|ed|ing)?|"
+    r"total(?:s|ed|ing)?|sum|sums|summing|shortfall|"
+    r"generat\w*|determin(?:e|es|ed|ing)|produc\w*|build\w*|make|makes|making)\b",
+    _re.IGNORECASE,
+)
 
 # The plan frame (v0.8.1): every step prompt opens by explaining the
 # situation the executor is in. v0.6 scoped the prompt to the current step
@@ -142,6 +155,88 @@ def _refusal_hint(output_files: list[str]) -> str | None:
             f"to that file instead.")
 
 
+@dataclass(frozen=True)
+class BlockedWriteGuidance:
+    """What a refused write tells the step, and whether that telling
+    finishes the step. Guidance that names a deliverable leaves the
+    step work to do, so the refusal counts as an error and the retry
+    writes the real file. Guidance for a step that names no output
+    file completes the step: the work it tried to store is already
+    recorded by the harness, and counting the refusal only invites
+    the model to retry the blocked path (issue #104)."""
+
+    text: str
+    completes_step: bool
+
+
+_INPUT_PHRASE = _re.compile(
+    rf"\b(?:from|using|based\s+on|against)\b"
+    rf"(?:(?!\b(?:to|into|as)\b|,\s*then\b|"
+    rf"(?:,\s*|\s+)and\s+(?:{_FILE_PRODUCING_VERBS})\b|[.;](?:\s|$)).)*",
+    _re.IGNORECASE,
+)
+
+_PRODUCE_WITH_FILE = _re.compile(
+    rf"\b(?:{_FILE_PRODUCING_VERBS})\b[^.]*?"
+    r"(?:\"[^\"]+\.[A-Za-z0-9]+\"|[\w./-]+\.[A-Za-z0-9]+)",
+    _re.IGNORECASE,
+)
+
+
+def _strip_input_phrases(instruction: str) -> str:
+    """Remove prepositional input-file phrases (from/using/based on/against)
+    before checking whether a produce verb names an output file."""
+    return _INPUT_PHRASE.sub(" ", instruction or "")
+
+
+def _step_names_no_output_file(step: PlanStep,
+                               then_output_files: list[str]) -> bool:
+    """Whether this step gathers or computes without producing a
+    file: no Then names a deliverable, and the When pairs no produce
+    verb with a non-input filename. Read steps and intermediate compile
+    steps land here; their output belongs in the harness's step record,
+    which the harness writes itself."""
+    if then_output_files:
+        return False
+    without_inputs = _strip_input_phrases(step.instruction or "")
+    return not _PRODUCE_WITH_FILE.search(without_inputs)
+
+
+_NO_OUTPUT_FILE_BODY = (
+    "this step names no output file. Do not write any file: "
+    "the harness records this step's output itself, and later steps "
+    "read that record."
+)
+_NO_OUTPUT_FILE_GUIDANCE = (
+    f"HARNESS: {_NO_OUTPUT_FILE_BODY} If you have gathered or computed "
+    f"what this step asks for, answer DONE now, stating the result."
+)
+_NO_OUTPUT_FILE_PROMPT_LINE = (
+    f"T{_NO_OUTPUT_FILE_BODY[1:]} Gather or compute what the step asks "
+    f"for, then answer DONE stating the result.\n"
+)
+
+
+def _blocked_write_guidance(step: PlanStep,
+                            then_output_files: list[str]) -> BlockedWriteGuidance:
+    """The feedback a refused write carries for this step, always
+    naming where the work belongs: the deliverable when the step
+    has one, and plainly nowhere when it does not. The guard's own
+    text, "write to the file your step names instead", sent steps
+    with no such file back to the blocked path three times running
+    (issue #104)."""
+    deliverable_hint = _refusal_hint(then_output_files)
+    if deliverable_hint:
+        return BlockedWriteGuidance(text=deliverable_hint, completes_step=False)
+    if _step_names_no_output_file(step, then_output_files):
+        return BlockedWriteGuidance(text=_NO_OUTPUT_FILE_GUIDANCE,
+                                    completes_step=True)
+    return BlockedWriteGuidance(
+        text=("HARNESS: write to the output file this step's "
+              "instruction names, never to a path inside .harness/."),
+        completes_step=False)
+
+
 # Wording matters (field, 2026-10-03): "Your full output will be
 # stored at..." read as a write instruction and a step wrote its
 # deliverable into its own record file. Say who does the storing.
@@ -155,7 +250,8 @@ def _store_notice(output_path: str) -> str:
             f"above.\n")
 
 
-def _operative_block(step: PlanStep, output_files: list[str]) -> str:
+def _operative_block(step: PlanStep, output_files: list[str],
+                     then_output_files: list[str] | None = None) -> str:
     """The current step itself, repeated last as the operative block."""
     block = ""
     if step.given:
@@ -166,6 +262,16 @@ def _operative_block(step: PlanStep, output_files: list[str]) -> str:
     block += f"This step is done when: {step.done_when or 'its instruction is complete'}\n"
     if output_files:
         block += _output_files_line(output_files)
+    else:
+        resolved_then_outputs = (
+            _then_deliverable_outputs(step)
+            if then_output_files is None
+            else then_output_files
+        )
+        if _step_names_no_output_file(step, resolved_then_outputs):
+            # Issue #104: say it before the model tries to store its
+            # findings in its own step record and loops on the guard.
+            block += _NO_OUTPUT_FILE_PROMPT_LINE
     return block
 
 
@@ -175,16 +281,32 @@ def _output_files_line(output_files: list[str]) -> str:
             f"result to that file.\n")
 
 
+def _idioms_for_step(task: str, step: PlanStep) -> str:
+    """Known idioms for a step that computes or writes, matched on the
+    task. The planner already sees them; the executing step writes
+    the code, so it must see them too, or a known small-model gap
+    (such as ordering parts that are in stock) reappears at run time."""
+    if not _WORKING_STEP.search(step.instruction or ""):
+        return ""
+    found_idioms = _suggestions.for_task(task)
+    if not found_idioms:
+        return ""
+    return ("Known idioms for this kind of work, follow them:\n"
+            + _suggestions.render(found_idioms) + "\n")
+
+
 def _step_prompt(task: str, step: PlanStep, steps: list[PlanStep],
                  output_files: list[str], contract: str,
-                 store_active: bool, feedback_message: str) -> str:
+                 store_active: bool, feedback_message: str,
+                 then_output_files: list[str] | None = None) -> str:
     """The full prompt for one attempt at one plan step."""
     prompt = (f"Overall goal: {task}\n"
               f"You are executing step {step.id} of {len(steps)}. "
               f"Do ONLY this step, nothing else.\n\n")
     prompt += FRAME_TEXT + "\n\n"
     prompt += _plan_outline(steps, step.id) + "\n"
-    prompt += _operative_block(step, output_files)
+    prompt += _operative_block(step, output_files, then_output_files)
+    prompt += _idioms_for_step(task, step)
     prompt += contract
     if store_active and step.output_path:
         prompt += _store_notice(step.output_path)

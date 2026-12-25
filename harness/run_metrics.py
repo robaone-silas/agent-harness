@@ -29,12 +29,18 @@ def _is_content_bearing_pass(verification_result) -> bool:
 
 
 def _collect_attempt_args(attempts: list[dict], step: PlanStep) -> None:
-    """Dump every attempted sub-step's tool-call args onto the step,
-    for the read-coverage audit (issue #17)."""
+    """Record the workspace paths actually read by attempted sub-steps
+    onto the step, for the read-coverage audit (issues #17 and #100)."""
     import json as _json
+    from .grounding import _tool_call_ran
+    from .grounding_paths import extract_read_paths
     attempted_sub_steps = [sub_step for attempt in attempts for sub_step in attempt.get("sub_steps") or []]
-    called_sub_steps = [sub_step for sub_step in attempted_sub_steps if sub_step.tool and sub_step.args]
-    step.touched_args |= {_json.dumps(sub_step.args, default=str) for sub_step in called_sub_steps}
+    for sub_step in attempted_sub_steps:
+        if _tool_call_ran(sub_step):
+            step.touched_args |= {
+                _json.dumps({"path": read_path})
+                for read_path in extract_read_paths(sub_step.tool, sub_step.args)
+            }
 
 
 def _last_attempt_tool_summary(last_sub_steps: list) -> str | None:

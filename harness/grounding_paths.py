@@ -12,13 +12,15 @@ import shlex
 
 _SHELL_SEPARATORS = frozenset({"|", "||", "&&", ";", "&", "\n"})
 _INPUT_REDIRECTS = frozenset({"<"})
+_HEREDOC_REDIRECTS = frozenset({"<<", "<<-", "<<<"})
 _OUTPUT_REDIRECTS = frozenset({">", ">>", ">|", ">&", "&>", "&>>"})
+_SKIPPED_REDIRECTS = _OUTPUT_REDIRECTS | _HEREDOC_REDIRECTS
 
 _EXEC_READ_COMMANDS = frozenset({
-    "cat", "head", "tail", "nl", "tac", "sort", "uniq", "cut", "jq", "less", "more",
+    "cat", "head", "tail", "nl", "tac", "sort", "uniq", "cut", "less", "more",
 })
 _EXEC_PATTERN_READ_COMMANDS = frozenset({
-    "grep", "egrep", "fgrep", "rg", "sed", "awk",
+    "grep", "egrep", "fgrep", "rg", "sed", "awk", "jq",
 })
 _VALUE_FLAGS_BY_COMMAND: dict[str, frozenset[str]] = {
     "head": frozenset({"-n", "-c", "--lines", "--bytes"}),
@@ -31,6 +33,16 @@ _VALUE_FLAGS_BY_COMMAND: dict[str, frozenset[str]] = {
     "rg": frozenset({"-A", "-B", "-C", "-m", "-g", "-t", "--max-count", "--glob", "--type"}),
     "sed": frozenset(),
     "awk": frozenset({"-F", "-v"}),
+    "jq": frozenset({"-L", "--library-path", "--indent"}),
+}
+_TWO_VALUE_FLAGS_BY_COMMAND: dict[str, frozenset[str]] = {
+    "jq": frozenset({"--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"}),
+}
+_FILENAME_ONLY_FLAGS_BY_COMMAND: dict[str, frozenset[str]] = {
+    "grep": frozenset({"-l", "-L", "--files-with-matches", "--files-without-match"}),
+    "egrep": frozenset({"-l", "-L", "--files-with-matches", "--files-without-match"}),
+    "fgrep": frozenset({"-l", "-L", "--files-with-matches", "--files-without-match"}),
+    "rg": frozenset({"-l", "-L", "--files-with-matches", "--files-without-match", "--files"}),
 }
 _OPEN_CALL_NAMES = frozenset({"open"})
 _OPEN_MODULE_ATTRS = frozenset({("io", "open"), ("builtins", "open")})
@@ -107,7 +119,7 @@ def _extract_redirections(segment: list[str]) -> tuple[list[str], list[str]]:
             input_paths.append(segment[index + 1])
             index += 2
             continue
-        if token in _OUTPUT_REDIRECTS and index + 1 < len(segment):
+        if token in _SKIPPED_REDIRECTS and index + 1 < len(segment):
             if words and words[-1].isdigit():
                 words.pop()
             index += 2
@@ -153,11 +165,34 @@ def _simple_command_read_paths(arguments: list[str], value_flags: frozenset[str]
     return read_paths
 
 
-def _pattern_command_read_paths(arguments: list[str], value_flags: frozenset[str]) -> list[str]:
+def _has_bundled_filename_only_short_flag(
+    token: str,
+    value_flags: frozenset[str],
+    filename_only_short_flags: frozenset[str],
+) -> bool:
+    if not filename_only_short_flags or not token.startswith("-") or token.startswith("--"):
+        return False
+    if token.startswith(("-e", "-f")):
+        return False
+    if any(token.startswith(flag) for flag in value_flags if len(flag) == 2):
+        return False
+    return any(flag_char in filename_only_short_flags for flag_char in token[1:])
+
+
+def _pattern_command_read_paths(
+    arguments: list[str],
+    value_flags: frozenset[str],
+    two_value_flags: frozenset[str] = frozenset(),
+    filename_only_flags: frozenset[str] = frozenset(),
+) -> tuple[list[str], bool]:
     read_paths: list[str] = []
     has_explicit_program = False
     index = 0
     end_of_options = False
+    filename_only_short_flags = frozenset(
+        flag[1] for flag in filename_only_flags
+        if len(flag) == 2 and flag.startswith("-")
+    )
     while index < len(arguments):
         token = arguments[index]
         if end_of_options:
@@ -171,12 +206,12 @@ def _pattern_command_read_paths(arguments: list[str], value_flags: frozenset[str
             end_of_options = True
             index += 1
             continue
-        if token == "-f" and index + 1 < len(arguments):
+        if token in ("-f", "--from-file") and index + 1 < len(arguments):
             read_paths.append(arguments[index + 1])
             has_explicit_program = True
             index += 2
             continue
-        if token.startswith("--file="):
+        if token.startswith(("--file=", "--from-file=")):
             read_paths.append(token.split("=", 1)[1])
             has_explicit_program = True
             index += 1
@@ -189,6 +224,15 @@ def _pattern_command_read_paths(arguments: list[str], value_flags: frozenset[str
             has_explicit_program = True
             index += 1
             continue
+        if token in filename_only_flags:
+            return [], True
+        if _has_bundled_filename_only_short_flag(
+            token, value_flags, filename_only_short_flags
+        ):
+            return [], True
+        if token in two_value_flags:
+            index += 3
+            continue
         if token in value_flags:
             index += 2
             continue
@@ -200,7 +244,7 @@ def _pattern_command_read_paths(arguments: list[str], value_flags: frozenset[str
         else:
             read_paths.append(token)
         index += 1
-    return read_paths
+    return read_paths, False
 
 
 def _exec_read_paths(arguments: dict) -> list[str]:
@@ -210,17 +254,27 @@ def _exec_read_paths(arguments: dict) -> list[str]:
     read_paths: list[str] = []
     for segment in _split_shell_segments(command):
         words, input_paths = _extract_redirections(segment)
-        read_paths.extend(input_paths)
         words = _skip_env_assignments(words)
         if not words:
+            read_paths.extend(input_paths)
             continue
         command_name = posixpath.basename(words[0])
         command_arguments = words[1:]
         value_flags = _VALUE_FLAGS_BY_COMMAND.get(command_name, frozenset())
         if command_name in _EXEC_READ_COMMANDS:
+            read_paths.extend(input_paths)
             read_paths.extend(_simple_command_read_paths(command_arguments, value_flags))
         elif command_name in _EXEC_PATTERN_READ_COMMANDS:
-            read_paths.extend(_pattern_command_read_paths(command_arguments, value_flags))
+            two_value_flags = _TWO_VALUE_FLAGS_BY_COMMAND.get(command_name, frozenset())
+            filename_only_flags = _FILENAME_ONLY_FLAGS_BY_COMMAND.get(command_name, frozenset())
+            segment_paths, is_filename_only = _pattern_command_read_paths(
+                command_arguments, value_flags, two_value_flags, filename_only_flags
+            )
+            if not is_filename_only:
+                read_paths.extend(input_paths)
+                read_paths.extend(segment_paths)
+        else:
+            read_paths.extend(input_paths)
     return read_paths
 
 
@@ -236,7 +290,7 @@ def _is_read_mode(mode_node: ast.expr | None) -> bool:
     mode_value = _string_constant(mode_node)
     if mode_value is None:
         return False
-    return "r" in mode_value or "+" in mode_value
+    return "r" in mode_value
 
 
 def _keyword_arg(call: ast.Call, name: str) -> ast.expr | None:

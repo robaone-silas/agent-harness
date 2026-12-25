@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from harness import loop, planner
 from harness.grounding import _find_missing_covered_items
+from harness.grounding_paths import extract_read_paths
 from harness.run_metrics import _collect_attempt_args
 
 
@@ -185,7 +186,13 @@ def t_exec_counts_only_file_reading_commands():
         "/bin/tail -n 10 sub/a.md",
         "grep -f a.md other.txt",
         "grep -e needle a.md",
+        "grep -e -l a.md",
         "sed -n '1,5p' a.md",
+        "sort -o out.txt a.md",
+        "jq -r '.foo' a.md",
+        "jq --arg key val '.foo' a.md",
+        "jq --from-file filter.jq a.md",
+        "grep -l needle other.txt && cat a.md",
     ]
     for command in read_commands:
         missing = _find_missing_covered_items(
@@ -201,7 +208,19 @@ def t_exec_counts_only_file_reading_commands():
         "rm a.md",
         "echo hi > a.md",
         "echo hi >> a.md",
+        "sort -o a.md other.txt",
+        "sort --output a.md other.txt",
+        "jq a.md other.json",
+        "jq --arg a.md val '.foo' other.json",
         "grep a.md other.txt",
+        "grep -l needle a.md",
+        "grep -L needle a.md",
+        "grep -rl needle a.md",
+        "grep --files-with-matches needle a.md",
+        "grep --files-without-match needle a.md",
+        "grep -l needle < a.md",
+        "rg --files a.md",
+        "rg -l needle a.md",
         "find . -name a.md",
         "cat data.md",
         'cat "a.md',
@@ -212,12 +231,27 @@ def t_exec_counts_only_file_reading_commands():
         check(f"exec non-read command ignored: {command}",
               missing == ["a.md"], str(missing))
 
+    heredoc_paths = extract_read_paths("exec", {"command": "cat <<EOF > other.txt\na.md\nEOF"})
+    check("heredoc does not leak delimiter or operator tokens",
+          heredoc_paths == [], str(heredoc_paths))
+    indented_heredoc_paths = extract_read_paths("exec", {"command": "cat <<-EOF\na.md\nEOF"})
+    check("indented heredoc does not leak delimiter or operator tokens",
+          indented_heredoc_paths == [], str(indented_heredoc_paths))
+    herestring_paths = extract_read_paths("exec", {"command": "cat <<< a.md"})
+    check("here-string does not leak operator or literal word",
+          herestring_paths == [], str(herestring_paths))
+
+    jq_paths = extract_read_paths("exec", {"command": "jq -r '.foo' a.md"})
+    check("jq skips filter expression and keeps input file",
+          jq_paths == ["a.md"], str(jq_paths))
+
 
 def t_run_code_counts_only_literal_read_opens():
     step = read_step_for('I read "a.md"')
     reading_snippets = [
         'print(open("a.md").read())',
         'with open("a.md", "r") as handle:\n    print(handle.read())',
+        'with open("a.md", "r+") as handle:\n    print(handle.read())',
         'from pathlib import Path\nprint(Path("a.md").read_text())',
         'from pathlib import Path\nprint(Path("./sub/a.md").read_bytes())',
         'from pathlib import Path\nprint(Path("a.md").open(mode="rb").read())',
@@ -232,7 +266,11 @@ def t_run_code_counts_only_literal_read_opens():
         ('print("a.md: guessed purpose")', None),
         ('files = ["a.md"]\nprint(files)', None),
         ('open("a.md", "w").write("fake")', None),
+        ('open("a.md", "w+").read()', None),
+        ('open("a.md", "x+").read()', None),
+        ('open("a.md", "a+").read()', None),
         ('open("a.md", mode="a").write("fake")', None),
+        ('from pathlib import Path\nPath("a.md").open("w+").read()', None),
         ('from pathlib import Path\nPath("a.md").write_text("fake")', None),
         ('print("done")', "a.md"),
         ('print(open("data.md").read())', None),

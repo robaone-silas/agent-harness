@@ -56,20 +56,30 @@ def _extract_fallback(content: str) -> tuple[str, dict | None]:
     return thought, {"name": data["name"], "arguments": data.get("arguments", {})}
 
 
-def _repeat_answer(call_key, last_call_key, last_outcome, last_success_key):
+MAX_CACHED_SUCCESS_REPEATS = 2
+
+
+def _repeat_answer(call_key, last_call_key, last_outcome, last_success_key,
+                   last_tool_result="", consecutive_repeats=0):
     """Answer a repeated tool call without running the tool again.
 
     Returns (tool_result, outcome, counts_as_error), or None when the
-    call is fresh and should run. A repeat of a just-succeeded call
-    guides the model to DONE; any other repeat breaks the loop. A
-    repeat of a call that once succeeded never counts as an error,
-    because the tool never ran again; a repeat of a failed call
-    still counts, because that loop is failing work.
+    call is fresh and should run. The first few repeats of a succeeded
+    call return the cached result with guidance to continue: withholding
+    the content the model asked for again gave it nothing new to act
+    on, and it re-read the same record until the budget ended
+    (issue #104). After MAX_CACHED_SUCCESS_REPEATS consecutive cached
+    replies, fall back to LOOP_BREAKER without counting an error
+    (issue #49) so large results do not keep growing message history
+    until max_steps. A repeat of a failed call breaks the loop and
+    still counts as an error, because that loop is failing work.
     """
     if call_key != last_call_key:
         return None
-    if last_outcome == "ok":
-        return prompts.REPEAT_SUCCESS_NUDGE, "nudged", False
+    if (last_outcome in ("ok", "nudged") and call_key == last_success_key
+            and consecutive_repeats < MAX_CACHED_SUCCESS_REPEATS):
+        cached_result = f"{prompts.REPEAT_SUCCESS_NUDGE}\n{last_tool_result}"
+        return cached_result, "nudged", False
     return (f"ERROR: {prompts.LOOP_BREAKER}", "error",
             call_key != last_success_key)
 
@@ -82,29 +92,51 @@ def _apply_refusal_hint(tool_result: str, tool_name: str, refusal_hint: str | No
     return tool_result
 
 
-def _run_tool_once(tool_def, tool_name, args, refusal_hint):
+def _run_tool_once(tool_def, tool_name, args, refusal_hint,
+                   treat_store_refusal_as_guidance=False):
     """Run one fresh tool call, translating failures into result text.
 
-    Returns (tool_result, outcome) with outcome "ok", "refused", or
-    "error". A refusal is a safety boundary, not a failure of the
-    work, but it still ends the call with an error-shaped result.
-    A crashing tool never crashes the loop.
+    Returns (tool_result, outcome) with outcome "ok", "guided",
+    "refused", or "error". A refusal is a safety boundary, not a
+    failure of the work, but it still ends the call with an
+    error-shaped result. A crashing tool never crashes the loop.
+
+    When the caller's guidance handles the blocked write (issue #104:
+    the step names no output file, so a blocked store write means the
+    work belongs in the harness's record), a HarnessStoreRefusal is
+    returned as "guided": it neither counts as an error nor pretends
+    the call succeeded (no SUCCESS_STEER, no last_success_key, prior
+    errors preserved). A run_code program that exited non-zero still
+    returns "error" even when its output_path targeted .harness/.
     """
     try:
         tool_result = tool_def["func"](args)
-    except _tools.Refusal as e:
-        return _apply_refusal_hint(f"ERROR: {e}", tool_name, refusal_hint), "refused"
+    except _tools.Refusal as refusal:
+        guidance_result = _apply_refusal_hint(
+            f"ERROR: {refusal}", tool_name, refusal_hint)
+        if (treat_store_refusal_as_guidance and refusal_hint
+                and isinstance(refusal, _tools.HarnessStoreRefusal)):
+            return guidance_result, "guided"
+        return guidance_result, "refused"
     except _tools.ToolError as e:
         return f"ERROR: {e}", "error"
     except Exception as e:  # never let a tool crash the loop
         return f"ERROR: tool crashed: {type(e).__name__}: {e}"[:500], "error"
     if getattr(tool_result, "store_path_ignored", False) and refusal_hint:
-        return _apply_refusal_hint(tool_result, tool_name, refusal_hint), "refused"
+        if getattr(tool_result, "program_failed", False):
+            result_with_guidance = (
+                tool_result if treat_store_refusal_as_guidance
+                else _apply_refusal_hint(tool_result, tool_name, refusal_hint)
+            )
+            return result_with_guidance, "error"
+        outcome = "guided" if treat_store_refusal_as_guidance else "refused"
+        return _apply_refusal_hint(tool_result, tool_name, refusal_hint), outcome
     return tool_result, "ok"
 
 
 def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
-        only_tools=None, refusal_hint=None) -> RunResult:
+        only_tools=None, refusal_hint=None,
+        treat_store_refusal_as_guidance=False) -> RunResult:
     """Run the agent loop. chat_fn(messages, tools) -> assistant message dict;
     inject a fake for tests. on_step(step) receives each Step for live display.
     done_gate(steps) -> str | None: consulted once before a DONE: is accepted;
@@ -117,6 +149,10 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
     result (issue #48): a refused write is actionable only when the
     feedback names where the work belongs, and only the caller (a
     plan step) knows that; the loop itself stays step-agnostic.
+    treat_store_refusal_as_guidance: the guidance handles a blocked
+    .harness-store write (issue #104, no output file named), so the
+    refusal returns outcome "guided" instead of counting as an error
+    or pretending the call succeeded.
 
     Budget accounting (v0.8.1): cfg.max_steps bounds the model's own
     turns. The harness's capped pushbacks (the done_gate, at most 2, and
@@ -150,8 +186,11 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
     # must not consume the consecutive-error budget (issue 49).
     last_success_key: tuple | None = None
     # What the previous tool interaction was: None (no calls yet), "ok",
-    # "error", or "nudged" (repeat-after-success nudge, which asks for DONE:).
+    # "guided" (.harness store refusal with no-output guidance),
+    # "refused", "error", or "nudged" (repeat-after-success nudge).
     last_outcome: str | None = None
+    last_tool_result = ""  # cached for a repeated successful call
+    consecutive_repeats = 0
     error_pushback_sent = False
     gate_fires = 0  # done_gate pushbacks so far (capped at 2, v0.8.1 gate v2)
 
@@ -250,20 +289,28 @@ def run(task: str, cfg, chat_fn=None, on_step=None, done_gate=None,
             else:
                 call_key = (tool_name, json.dumps(args, sort_keys=True, default=str))
                 repeat = _repeat_answer(call_key, last_call_key,
-                                        last_outcome, last_success_key)
+                                        last_outcome, last_success_key,
+                                        last_tool_result, consecutive_repeats)
                 if repeat is not None:
                     tool_result, last_outcome, counts_as_error = repeat
+                    if last_outcome == "nudged":
+                        consecutive_repeats += 1
                     if counts_as_error:
                         errors += 1
                 else:
                     last_call_key = call_key
+                    consecutive_repeats = 0
                     tool_result, last_outcome = _run_tool_once(
-                        tool_def, tool_name, args, refusal_hint)
+                        tool_def, tool_name, args, refusal_hint,
+                        treat_store_refusal_as_guidance)
+                    last_tool_result = str(tool_result)
                     if last_outcome == "ok":
                         last_success_key = call_key
                         errors = 0
                         succeeded = True
                         error_pushback_sent = False
+                    elif last_outcome == "guided":
+                        pass
                     else:
                         errors += 1
 

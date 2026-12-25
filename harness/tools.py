@@ -26,12 +26,18 @@ class Refusal(ToolError):
     is behaving correctly, so DONE: afterwards is accepted outright."""
 
 
+class HarnessStoreRefusal(Refusal):
+    """Refusal specifically for writes targeting the harness's own .harness store."""
+
+
 class ToolText(str):
     """String tool result carrying structured metadata for the agent loop."""
 
-    def __new__(cls, text: str, *, store_path_ignored: bool = False):
+    def __new__(cls, text: str, *, store_path_ignored: bool = False,
+                program_failed: bool = False):
         obj = super().__new__(cls, text)
         obj.store_path_ignored = store_path_ignored
+        obj.program_failed = program_failed
         return obj
 
 
@@ -58,7 +64,14 @@ def _is_in_harness_store(jail_root: Path, resolved_path: Path) -> bool:
     return resolved_path == store or store in resolved_path.parents
 
 
-def _harness_store_note(output_path: object) -> str:
+def _harness_store_note(output_path: object, *, program_failed: bool = False) -> str:
+    if program_failed:
+        return (
+            f"\n(output_path {output_path!r} is inside the harness's "
+            f".harness store, so its output was not written there. The "
+            f"program failed; fix the error above and retry. If your step "
+            f"names a file to write, pass that file as output_path.)"
+        )
     return (
         f"\n(output_path {output_path!r} is inside the harness's "
         f".harness store, so its output was not written there. The "
@@ -88,7 +101,7 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         # runs without writing there so compute-only steps keep stdout.
         resolved = jail.resolve(path)
         if _is_in_harness_store(jail.root, resolved):
-            raise Refusal(
+            raise HarnessStoreRefusal(
                 f"{path!r} is inside the harness's own .harness store "
                 f"(run records, not deliverables) — write to the file "
                 f"your step names instead")
@@ -123,7 +136,6 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
 
     def t_run_code(code: str, output_path: str | None = None) -> str:
         ignored_store = _inside_harness_store(output_path)
-        store_note = _harness_store_note(output_path) if ignored_store else ""
         effective_output_path = None if ignored_store else output_path
         output_file_path = _run_code_policy.validate_run_code_arguments(
             code, effective_output_path, blocked, _resolve_for_write, ToolError, Refusal)
@@ -134,6 +146,12 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         returncode, program_stdout, program_stderr = _run_code_runner.execute_sandboxed_script(
             jail.root, generated_script_path, exec_timeout, ToolError, Refusal)
         after_fingerprint = _run_code_policy.file_fingerprint(output_file_path)
+        program_failed = returncode != 0
+        store_note = (
+            _harness_store_note(output_path, program_failed=program_failed)
+            if ignored_store
+            else ""
+        )
         action = _run_code_policy.decide_output_action(
             returncode, program_stdout, effective_output_path, output_file_path,
             before_fingerprint, after_fingerprint, ignored_store)
@@ -148,7 +166,8 @@ def make_tools(jail: Jail, blocked: tuple[str, ...], exec_timeout: int,
         result_text = _run_code_policy.format_run_code_result(
             returncode, program_stdout, program_stderr, effective_output_path,
             max_output_chars, action, kept_size=kept_size, store_note=store_note)
-        return ToolText(result_text, store_path_ignored=ignored_store)
+        return ToolText(result_text, store_path_ignored=ignored_store,
+                        program_failed=program_failed)
 
     def t_read_file(path: str, offset: int = 0, limit: int = 200) -> str:
         return _tools_fs.read_paged_file(

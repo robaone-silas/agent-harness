@@ -206,21 +206,21 @@ def t_repeat_success_nudge():
     shutil.rmtree(d)
 
 
-def t_repeat_after_nudge_errors():
+def t_repeat_after_nudge_returns_cached_result():
     cfg, d = make_cfg()
     read = lambda txt: {"role": "assistant", "content": txt,
                         "tool_calls": [{"function": {"name": "list_dir",
                                                     "arguments": {}}}]}
     fake = scripted([
         read("Reading."),
-        read("Reading again."),   # -> success nudge
-        read("Reading once more."),  # -> breaker error
-        # DONE: over the breaker error -> pushback once, then accepted.
+        read("Reading again."),   # -> cached result with guidance
+        read("Reading once more."),  # -> cached result again, no error
         {"role": "assistant", "content": "DONE: listed."},
-        {"role": "assistant", "content": "DONE: really listed."},
     ])
     r = loop.run("list", cfg, chat_fn=fake)
-    check("second repeat errors", "Do not repeat it" in (r.steps[2].result or ""),
+    check("second repeat returns cached guidance, not an error",
+          "already succeeded" in (r.steps[2].result or "")
+          and not (r.steps[2].result or "").startswith("ERROR"),
           (r.steps[2].result or "")[:80])
     check("run still completes", r.status == "done", r.status)
     shutil.rmtree(d)
@@ -325,7 +325,7 @@ if __name__ == "__main__":
                t_unknown_tool_recovery, t_jail_escape_blocked, t_blocked_command,
                t_error_limit, t_max_steps, t_exec_roundtrip, t_nudge_on_chatter,
                t_done_prefix_still_finishes, t_repeat_success_nudge,
-               t_repeat_after_nudge_errors, t_prompt_has_no_fake_result,
+               t_repeat_after_nudge_returns_cached_result, t_prompt_has_no_fake_result,
                t_message_history_labels_calls, t_done_after_error_pushback,
                t_done_after_error_then_recovers, t_grep_files]:
         fn()

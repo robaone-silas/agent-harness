@@ -1,9 +1,6 @@
 name: Version check
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -24,8 +21,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
         run: |
           python - <<'PYEOF'
           import os
@@ -42,13 +37,6 @@ jobs:
                       return None
                   args = ["gh", "api", f"repos/{repo}/pulls/{number}/files",
                           "--paginate", "--jq", ".[].filename"]
-              elif event == "push":
-                  before = os.environ.get("PUSH_BEFORE", "")
-                  sha = os.environ.get("HEAD_SHA", "")
-                  if not before or before == "0" * 40 or not sha:
-                      return None
-                  args = ["gh", "api", f"repos/{repo}/compare/{before}...{sha}",
-                          "--jq", ".files[].filename"]
               else:
                   return None
               result = subprocess.run(args, capture_output=True, text=True)

@@ -114,6 +114,18 @@ def t_shortfall_idiom_ties_each_ordered_part_to_its_job():
         "item being repaired" not in idiom["body"], idiom["body"])
 
 
+def t_shortfall_idiom_forbids_generic_or_self_referential_job_labels():
+    rendered_idioms = suggestions.render(
+        suggestions.for_task("Make a parts order list, what is in stock"))
+    check("order idiom forbids a generic job label",
+          "never a generic" in rendered_idioms, rendered_idioms)
+    check("order idiom says copy the item name exactly",
+          "exactly as its record writes it" in rendered_idioms,
+          rendered_idioms)
+    check("order idiom says the job is never the part itself",
+          "never the part itself" in rendered_idioms, rendered_idioms)
+
+
 def t_unrelated_task_adds_nothing():
     write_step = PlanStep(
         id=1,
@@ -137,6 +149,7 @@ if __name__ == "__main__":
             t_domain_shortfall_phrases_match,
             t_shortfall_idiom_does_not_hardcode_repair_job_layout,
             t_shortfall_idiom_ties_each_ordered_part_to_its_job,
+            t_shortfall_idiom_forbids_generic_or_self_referential_job_labels,
             t_unrelated_task_adds_nothing]:
         test_function()
     print("\nAll step idiom tests passed.")

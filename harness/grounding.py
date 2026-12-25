@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import re as _re
 
+from .grounding_paths import (extract_read_paths, path_matches_item,
+                              read_paths_from_touched_arg)
 from .plan_model import PlanStep
 
 logger = logging.getLogger(__name__)
@@ -87,15 +89,18 @@ def _collect_covers_targets_and_items(step: PlanStep, steps: list[PlanStep]) -> 
 
 def _find_missing_covered_items(covered_items: list[str], steps: list[PlanStep],
                                 current_step: PlanStep, sub_steps) -> list[str]:
-    import json as _json
-    argument_blobs = set()
+    read_paths: set[str] = set()
     for prior_step in steps:
         if prior_step.id < current_step.id:
-            argument_blobs.update(prior_step.touched_args or set())
+            for touched_entry in prior_step.touched_args or set():
+                read_paths.update(read_paths_from_touched_arg(touched_entry))
     for sub_step in sub_steps:
         if _tool_call_ran(sub_step):
-            argument_blobs.add(_json.dumps(sub_step.args, default=str))
-    return [item for item in covered_items if not any(item in argument_blob for argument_blob in argument_blobs)]
+            read_paths.update(extract_read_paths(sub_step.tool, sub_step.args))
+    return [
+        item for item in covered_items
+        if not any(path_matches_item(read_path, item) for read_path in read_paths)
+    ]
 
 
 def _missing_covers_feedback(targets: list[str], missing_items: list[str]) -> str:

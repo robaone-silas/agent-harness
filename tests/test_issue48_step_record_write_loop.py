@@ -245,6 +245,18 @@ def test_compile_step_naming_only_input_files_has_no_output_file():
         done_when="the order list is ready",
         output_path=".harness/runs/test-run/step-03.md",
     )
+    based_on_then_write = PlanStep(
+        id=3,
+        instruction='I create a summary based on "notes.txt" and write "out.txt"',
+        done_when="the summary is ready",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
+    from_comma_and_save = PlanStep(
+        id=3,
+        instruction='I compile the list from "inventory.txt", and save "order.txt"',
+        done_when="the order list is ready",
+        output_path=".harness/runs/test-run/step-03.md",
+    )
     check("compile from input files only names no output file",
           _step_names_no_output_file(input_only_compile, []) is True)
     check("generate using input file only names no output file",
@@ -253,6 +265,10 @@ def test_compile_step_naming_only_input_files_has_no_output_file():
           _step_names_no_output_file(compile_with_target, []) is False)
     check("compile direct target file names an output file",
           _step_names_no_output_file(compile_direct_target, []) is False)
+    check("input phrase followed by 'and write' names an output file",
+          _step_names_no_output_file(based_on_then_write, []) is False)
+    check("input phrase followed by ', and save' names an output file",
+          _step_names_no_output_file(from_comma_and_save, []) is False)
     guidance = _blocked_write_guidance(input_only_compile, [])
     check("compile step reading only inputs gets no-output guidance",
           guidance.completes_step is True
@@ -303,6 +319,9 @@ def test_run_code_nonzero_exit_with_store_path_is_still_an_error():
         first_result = run_result.steps[0].result or ""
         check("crashing run_code does not get DONE guidance",
               "names no output file" not in first_result, first_result)
+        check("crashing run_code store note does not claim output is recorded",
+              "already recorded as this step's output" not in first_result
+              and "program failed" in first_result, first_result)
         check("crashing run_code does not send SUCCESS_STEER",
               not any("that succeeded" in text for text in seen_user_messages[1]),
               str(seen_user_messages[1]))

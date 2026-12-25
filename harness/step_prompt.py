@@ -170,8 +170,9 @@ class BlockedWriteGuidance:
 
 
 _INPUT_PHRASE = _re.compile(
-    r"\b(?:from|using|based\s+on|against)\b"
-    r"(?:(?!\b(?:to|into|as)\b|,\s*then\b|[.;](?:\s|$)).)*",
+    rf"\b(?:from|using|based\s+on|against)\b"
+    rf"(?:(?!\b(?:to|into|as)\b|,\s*then\b|"
+    rf"(?:,\s*|\s+)and\s+(?:{_FILE_PRODUCING_VERBS})\b|[.;](?:\s|$)).)*",
     _re.IGNORECASE,
 )
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from .exhaustive_task import task_asks_for_exhaustive_account
 from .planlint_compile import (  # noqa: F401
     _attested_compile_warnings,
     _exact_clause_to_copy,
@@ -15,7 +16,6 @@ from .planlint_text import (
     _ANSWER_ONLY,
     _DELIVERABLE_TASK,
     _EXHAUSTIVE_SCOPE,
-    _EXHAUSTIVE_TASK,
     _EXTREMUM_WORDS,
     _PRODUCE_VERB,
     _RETAINS_SCOPE,
@@ -127,7 +127,7 @@ def _unaccounted_file_warnings(
 ) -> list[LintFinding]:
     if not workspace_set or generic_listing or indexes_any:
         return []
-    if not _EXHAUSTIVE_TASK.search(task or ""):
+    if not task_asks_for_exhaustive_account(task):
         return []
     last_id = steps[-1].id
     corpus = _plan_text(task, steps)

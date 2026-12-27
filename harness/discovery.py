@@ -10,10 +10,9 @@ names, so existing imports keep working.
 """
 from __future__ import annotations
 
-import re as _re
-
 from . import gherkin
 from .config import Config
+from .exhaustive_task import task_asks_for_exhaustive_account
 from .plan_model import PlanStep
 from .plan_prompts import _root_workspace_files, workspace_digest
 from .plan_request import _parse_feedback, to_plan_steps
@@ -30,27 +29,22 @@ from .plan_request import _parse_feedback, to_plan_steps
 
 READ_ONLY_TOOLS = ("list_dir", "read_file", "grep_files")
 
-_EXHAUSTIVE_WORDS_RE = _re.compile(
-    r"\b(list|listing|inventory|index|catalogue|catalog)\b", _re.IGNORECASE)
-_EXHAUSTIVE_SCOPE_RE = _re.compile(
-    r"\b(all|every|each)\b[^.\n]{0,40}\b(files?|documents?|papers?|records?)\b",
-    _re.IGNORECASE)
-
-
 def _is_exhaustive_task(task: str) -> bool:
-    """True when the task asks for an account of the whole workspace:
-    a list, inventory, index, or catalogue, or all / every / each of the
-    files (or documents, papers, records). Those tasks make every
-    root-level file potentially in scope, so discovery for them must be
-    exhaustive rather than a sample (issue #6). Category, strategy, and
-    value tasks carry none of these cues and keep sampling."""
-    task_lowercase = (task or "").lower()
-    return bool(_EXHAUSTIVE_WORDS_RE.search(task_lowercase) or _EXHAUSTIVE_SCOPE_RE.search(task_lowercase))
+    """True when the task asks for an account of everything in scope,
+    in file words or in domain words ("the year for each appliance",
+    issue #96). The definition lives in harness/exhaustive_task.py,
+    shared with the unaccounted_file plan lint so discovery steering
+    and the approval warning cannot drift apart. Exhaustive tasks
+    make every root-level file potentially in scope, so discovery
+    for them must be exhaustive rather than a sample (issue #6).
+    Category, strategy, and value tasks keep sampling."""
+    return task_asks_for_exhaustive_account(task)
 
 
 _EXHAUSTIVE_STEERING = (
     "- This task is exhaustive: it asks for a list, an "
-    "inventory, or an index, or for all or every file. "
+    "inventory, or an index, or for each, every, or all "
+    "of a kind of thing. "
     "Sampling is not acceptable for this task.\n"
     "- Start with a listing step that lists the files at "
     "the workspace root.\n"

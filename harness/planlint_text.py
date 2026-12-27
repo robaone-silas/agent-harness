@@ -52,12 +52,6 @@ _GENERIC_LISTING = re.compile(
     r"director\w+|contents)\b|\blist_dir\b",
     re.IGNORECASE,
 )
-_EXHAUSTIVE_TASK = re.compile(
-    r"\b(?:list|listing|inventory|index|catalogue|catalog)\b|"
-    r"\b(?:all|every|each)\b[^.\n]{0,40}"
-    r"\b(?:files?|documents?|papers?|records?)\b",
-    re.IGNORECASE,
-)
 _DELIVERABLE_TASK = re.compile(
     r"\b(?:list|listing|inventory|inventories|report|reports|index|"
     r"indexes|indexing)\b",

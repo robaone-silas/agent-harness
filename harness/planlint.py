@@ -44,9 +44,11 @@ Checks:
                      indexes for generic filename and description
                      entries, and a prose Then stating the entry
                      contract when entries must carry specific content.
-  unaccounted_file   (WARN, workspace-aware): under narrow exhaustive
-                     cues (a list, inventory, index, or catalogue task,
-                     or all/every/each of the files), a workspace root
+  unaccounted_file   (WARN, workspace-aware): under exhaustive cues
+                     (a list, inventory, index, or catalogue task,
+                     all/every/each of the files, or a quantifier over
+                     a domain noun such as "the year for each
+                     appliance", issue #96), a workspace root
                      file mentioned nowhere in the task or plan, in a
                      plan that neither generically lists the workspace
                      nor uses an indexes clause (field, issue #6: Tomas's
@@ -125,7 +127,6 @@ from .planlint_text import (  # noqa: F401
     _CONTENT_CHECKS,
     _DELIVERABLE_TASK,
     _EXHAUSTIVE_SCOPE,
-    _EXHAUSTIVE_TASK,
     _EXTREMUM_WORDS,
     _GENERIC_LISTING,
     _ITEM_FILE,

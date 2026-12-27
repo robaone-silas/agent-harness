@@ -77,11 +77,20 @@ def t_domain_noun_cue_warns_on_the_omitted_file():
 
 def t_domain_noun_quantifier_variants_warn():
     variant_tasks = [
-        "Write the year for every appliance in a file for me.",
-        "Write the year of each appliance in a file for me.",
-        "Write every appliance and its year in a file for me.",
-        "Write all appliances and their years in a file for me.",
-        "Write the mileage for each vehicle in a file for me.",
+        "Write the year for every appliance.",
+        "Write the year of each appliance.",
+        "Write every appliance and its year.",
+        "Write all appliances and their years.",
+        "Write the mileage for each vehicle.",
+        "Write the year for each of the appliances.",
+        "Write the year for each one of my appliances.",
+        "Write the year for all our appliances.",
+        "Write the year for all of our receipts.",
+        "Write the year for all their invoices.",
+        "Write the year for each other appliance.",
+        "Write the year for every single appliance.",
+        "Write the year for every single one of my appliances.",
+        "Write the year for all other appliances.",
     ]
     for task in variant_tasks:
         unaccounted = _unaccounted(task, _plan_that_omits_the_fridge())
@@ -108,10 +117,41 @@ def t_temporal_quantifiers_stay_sampling_tasks():
     temporal_tasks = [
         "Write a note about watering the garden every morning.",
         "Write a note about what to check each day this week.",
+        "Write a note about the procedure for each step.",
+        "Write a note accounting for every dollar.",
+        "Write a note with the total for each year.",
+        "Check every single day this week.",
+        "Write a note confirming all his days are clear.",
+        "Write a note confirming all its mornings are clear.",
         "Suggest an organization strategy for my house papers "
         "by category.",
     ]
     for task in temporal_tasks:
+        unaccounted = _unaccounted(task, _plan_that_omits_the_fridge())
+        check(f"no unaccounted warning: {task[:44]}",
+              unaccounted == [],
+              f"{[(f.code, f.detail) for f in unaccounted]}")
+        prompt = planner.build_discovery_prompt(task)
+        check(f"discovery keeps sampling guidance: {task[:44]}",
+              "sampling is acceptable" in prompt.lower(), prompt)
+
+
+def t_non_noun_all_and_reciprocal_phrases_stay_sampling_tasks():
+    non_noun_tasks = [
+        "Explain all this to me.",
+        "Compare all of this and recommend one.",
+        "Check the roof warranty, and tell me if all is well.",
+        "Write a note covering all of us.",
+        "Write a note confirming all as expected.",
+        "Write a note confirming all was quiet.",
+        "Write a note confirming all has been done.",
+        "Write a note asking if it is all yes.",
+        "Write a note confirming all his.",
+        "Write a note confirming all its.",
+        "Compare the two quotes to each other and pick one.",
+        "Compare them with each other in a summary.",
+    ]
+    for task in non_noun_tasks:
         unaccounted = _unaccounted(task, _plan_that_omits_the_fridge())
         check(f"no unaccounted warning: {task[:44]}",
               unaccounted == [],
@@ -151,6 +191,7 @@ if __name__ == "__main__":
             t_domain_noun_quantifier_variants_warn,
             t_discovery_steering_is_exhaustive_for_domain_nouns,
             t_temporal_quantifiers_stay_sampling_tasks,
+            t_non_noun_all_and_reciprocal_phrases_stay_sampling_tasks,
             t_listing_step_still_accounts_for_unnamed_files,
             t_named_or_excluded_file_is_accounted_for]:
         test_function()

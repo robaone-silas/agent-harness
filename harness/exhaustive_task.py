@@ -28,20 +28,23 @@ _FILE_SCOPE = re.compile(
 # "each of the appliances", "all appliances". The noun is captured so
 # temporal and abstract quantifiers can be told apart from items a
 # workspace record could be about.
-_DETERMINER = r"(?:the|my|your|these|those)\s+"
+_DETERMINER = r"(?:the|my|your|our|their|his|her|its|these|those)\s+"
+_MODIFIER = r"(?:single|other)\s+"
 _DOMAIN_SCOPE = re.compile(
-    rf"\b(?:each|every)\s+(?:one\s+of\s+(?:{_DETERMINER})?"
-    rf"|of\s+(?:{_DETERMINER})?)?"
-    r"([a-z][a-z_-]*)"
-    rf"|\ball\s+(?:of\s+)?(?:{_DETERMINER})?([a-z][a-z_-]*s)\b",
+    rf"\b(?:each|every)\s+(?:(?:{_MODIFIER})?one\s+of\s+(?:{_DETERMINER})?"
+    rf"|of\s+(?:{_DETERMINER})?)?(?P<each_modifier>{_MODIFIER})?"
+    r"(?P<each_noun>[a-z][a-z_-]*)"
+    rf"|\ball\s+(?:of\s+)?(?:{_DETERMINER})?(?:{_MODIFIER})?"
+    r"(?P<all_noun>[a-z][a-z_-]*s)\b",
     re.IGNORECASE,
 )
 
 # Words a quantifier can govern without asking for an account of
-# workspace items: pronouns, time, procedure, and money units.
-# "every morning" and "each day" are schedules, not scope.
+# workspace items: pronouns, function words, time, procedure, and
+# money units. "every morning" and "each day" are schedules, not scope.
 _NON_DOMAIN_NOUNS = {
     "one", "other", "thing", "things", "way", "ways",
+    "this", "is", "us", "as", "was", "has", "his", "its", "yes",
     "morning", "mornings", "afternoon", "afternoons",
     "evening", "evenings", "night", "nights",
     "day", "days", "week", "weeks", "month", "months",
@@ -51,13 +54,29 @@ _NON_DOMAIN_NOUNS = {
     "dollar", "dollars", "cent", "cents",
 }
 
+_RECIPROCAL_FOLLOWERS = frozenset({
+    "and", "or", "but", "to", "for", "with", "from", "by", "about",
+    "in", "on", "at", "of", "into", "before", "after", "than", "that",
+    "when", "while", "if", "then", "because", "so", "yet", "nor",
+    "are", "were", "have", "had", "will", "would", "can", "could",
+    "should", "may", "might", "must", "do", "does", "did", "not",
+    "here", "there", "now", "well", "too", "also", "only", "still",
+    "very", "just", "even", "more", "most", "less", "least",
+})
+
 
 def _quantifies_a_domain_noun(task_text: str) -> bool:
     """True when the task quantifies over a kind of thing, as in
     "the year for each appliance" or "all appliances"."""
     for domain_match in _DOMAIN_SCOPE.finditer(task_text):
-        quantified_noun = (domain_match.group(1)
-                           or domain_match.group(2) or "").lower()
+        quantified_noun = (
+            domain_match.group("each_noun")
+            or domain_match.group("all_noun")
+            or ""
+        ).lower()
+        each_modifier = (domain_match.group("each_modifier") or "").strip().lower()
+        if each_modifier == "other" and quantified_noun in _RECIPROCAL_FOLLOWERS:
+            continue
         if quantified_noun not in _NON_DOMAIN_NOUNS:
             return True
     return False
